@@ -2,20 +2,26 @@ import { describe, expect, it } from 'vitest';
 import { AudioService } from '../src/core/audio';
 import { createEmptyStoreProgress } from '../src/core/economy';
 import {
+  buildNavGrid,
   distanceToAABB,
+  findNavPath,
+  hasLineOfSight,
   makeAABB,
   resolveCharacterSeparation,
   resolveCircleAABB,
   resolveWorldCollisions,
   sanitizeTargetPoint,
   screenInputToWorldXZ,
+  Vec2,
 } from '../src/game/physics';
 import {
   CASH_PILE_POS,
   CHECKOUT_MAT_POS,
+  CHECKOUT_QUEUE_START,
   DELIVERY_MAT_POS,
   getWorldColliders,
   STATION_LAYOUTS,
+  STORE_ENTRANCE_POS,
   TRASH_BIN_POS,
   TRASH_MAT_POS,
   WORLD_BOUNDS,
@@ -208,6 +214,108 @@ describe('Physics & Collision', () => {
     expect(bin.maxZ).toBeLessThanOrEqual(innerMaxZ);
     expect(TRASH_BIN_POS.x).toBeGreaterThan(7.0);
     expect(TRASH_BIN_POS.z).toBeGreaterThan(6.0);
+  });
+
+  it('finds collision-free A* NavGrid paths across all 6 unlocked stations', () => {
+    const npcRadius = 0.38;
+    const allIds = STATION_LAYOUTS.map((l) => l.productId);
+    const { aabbs, circles } = getWorldColliders(allIds);
+    const grid = buildNavGrid(npcRadius, aabbs, circles, WORLD_BOUNDS);
+
+    const checkRoute = (label: string, start: Vec2, goal: Vec2) => {
+      const path = findNavPath(grid, start, goal);
+      expect(path.length, `${label} returned empty path`).toBeGreaterThan(0);
+
+      const last = path[path.length - 1];
+      expect(Math.hypot(last.x - goal.x, last.z - goal.z), `${label} did not reach goal`).toBeLessThan(0.45);
+
+      // Every segment along the smoothed path must have LOS clear of static colliders
+      let prev = start;
+      for (const wp of path) {
+        expect(
+          hasLineOfSight(prev, wp, npcRadius, aabbs, circles, 0.01, 0.15),
+          `${label} segment (${prev.x.toFixed(2)},${prev.z.toFixed(2)})->(${wp.x.toFixed(2)},${wp.z.toFixed(2)}) clips a collider`
+        ).toBe(true);
+        prev = wp;
+      }
+    };
+
+    for (const l of STATION_LAYOUTS) {
+      checkRoute(`entrance->${l.productId}`, STORE_ENTRANCE_POS, l.shelfMatPos);
+      checkRoute(`${l.productId}->checkout_queue`, l.shelfMatPos, CHECKOUT_QUEUE_START);
+      checkRoute(`producer_${l.productId}->shelf_${l.productId}`, l.producerMatPos, l.shelfMatPos);
+    }
+    checkRoute('checkout_queue->entrance', CHECKOUT_QUEUE_START, STORE_ENTRANCE_POS);
+  });
+
+  it('simulates a Corn customer navigating around the Tomato shelf and checkout without stalling', () => {
+    const npcRadius = 0.38;
+    const { aabbs, circles } = getWorldColliders(STATION_LAYOUTS.map((l) => l.productId));
+    const grid = buildNavGrid(npcRadius, aabbs, circles, WORLD_BOUNDS);
+    const corn = STATION_LAYOUTS.find((l) => l.productId === 'corn')!;
+
+    const browseSlots: [number, number][] = [
+      [-0.85, 1.22],
+      [0.0, 1.28],
+      [0.85, 1.22],
+      [-1.55, 0.35],
+      [1.55, 0.35],
+    ];
+
+    const walkLeg = (label: string, start: Vec2, goal: Vec2): Vec2 => {
+      const pos: Vec2 = { x: start.x, z: start.z };
+      let path = findNavPath(grid, pos, goal);
+      let stuckTimer = 0;
+      const speed = 3.3;
+      const dt = 1 / 60;
+      let arrived = false;
+
+      for (let frame = 0; frame < 60 * 12; frame++) {
+        if (Math.hypot(goal.x - pos.x, goal.z - pos.z) < 0.45) {
+          arrived = true;
+          break;
+        }
+        if (path.length === 0 || stuckTimer > 0.45) {
+          path = findNavPath(grid, pos, goal);
+          stuckTimer = 0;
+        }
+        while (path.length > 1 && Math.hypot(path[0].x - pos.x, path[0].z - pos.z) < 0.42) {
+          path.shift();
+        }
+        const wp = path[0] ?? goal;
+        const dx = wp.x - pos.x;
+        const dz = wp.z - pos.z;
+        const dist = Math.hypot(dx, dz);
+        const step = Math.min(dist, speed * dt);
+        const prevX = pos.x;
+        const prevZ = pos.z;
+        if (dist > 1e-4) {
+          pos.x += (dx / dist) * step;
+          pos.z += (dz / dist) * step;
+        }
+        resolveWorldCollisions(pos, npcRadius, aabbs, circles, WORLD_BOUNDS);
+        const actualSpeed = Math.hypot(pos.x - prevX, pos.z - prevZ) / dt;
+        stuckTimer = actualSpeed < speed * 0.25 ? stuckTimer + dt : 0;
+      }
+
+      expect(arrived, `${label} stalled at (${pos.x.toFixed(2)}, ${pos.z.toFixed(2)})`).toBe(true);
+      return pos;
+    };
+
+    // Test every browse slot on the corn shelf from entrance -> corn -> queue -> entrance
+    for (let i = 0; i < browseSlots.length; i++) {
+      const [ox, oz] = browseSlots[i];
+      const safeSlot = sanitizeTargetPoint(
+        { x: corn.shelfPos.x + ox, z: corn.shelfPos.z + oz },
+        npcRadius,
+        aabbs,
+        circles,
+        WORLD_BOUNDS
+      );
+      const atCorn = walkLeg(`corn_slot_${i}_inbound`, STORE_ENTRANCE_POS, safeSlot);
+      const atQueue = walkLeg(`corn_slot_${i}_to_queue`, atCorn, CHECKOUT_QUEUE_START);
+      walkLeg(`corn_slot_${i}_exit`, atQueue, STORE_ENTRANCE_POS);
+    }
   });
 });
 

@@ -49,8 +49,11 @@ import {
 import { ParticleSystem } from './particles';
 import {
   AABBCollider,
+  buildNavGrid,
   CircleCollider,
   distanceToAABB,
+  findNavPath,
+  NavGrid,
   resolveCharacterSeparation,
   resolveWorldCollisions,
   sanitizeTargetPoint,
@@ -133,6 +136,10 @@ interface CustomerEntity {
   targetPos: THREE.Vector3;
   facing: number;
   hasBag: boolean;
+  path: Vec2[];
+  pathGoalX: number;
+  pathGoalZ: number;
+  stuckTimer: number;
 }
 
 interface WorkerEntity {
@@ -146,6 +153,10 @@ interface WorkerEntity {
   state: 'idle' | 'to_producer' | 'to_shelf' | 'to_checkout';
   targetProduct: ProductId | null;
   facing: number;
+  path: Vec2[];
+  pathGoalX: number;
+  pathGoalZ: number;
+  stuckTimer: number;
 }
 
 export interface EngineCallbacks {
@@ -251,6 +262,7 @@ export class GameEngine {
     aabbs: [],
     circles: [],
   };
+  private npcNavGrid!: NavGrid;
   private camLookTarget = new THREE.Vector3();
   private stepDustTimer = 0;
 
@@ -383,6 +395,24 @@ export class GameEngine {
   private refreshColliders(): void {
     const storeData = this.save.stores[this.save.activeStore];
     this.colliders = getWorldColliders(storeData.unlockedStations);
+    this.npcNavGrid = buildNavGrid(
+      NPC_RADIUS,
+      this.colliders.aabbs,
+      this.colliders.circles,
+      WORLD_BOUNDS
+    );
+    for (const c of this.customers) {
+      c.path = [];
+      c.pathGoalX = NaN;
+      c.pathGoalZ = NaN;
+      c.stuckTimer = 0;
+    }
+    for (const w of this.workers) {
+      w.path = [];
+      w.pathGoalX = NaN;
+      w.pathGoalZ = NaN;
+      w.stuckTimer = 0;
+    }
   }
 
   private createPlayer(): void {
@@ -489,6 +519,10 @@ export class GameEngine {
             state: 'idle',
             targetProduct: null,
             facing: 0,
+            path: [],
+            pathGoalX: NaN,
+            pathGoalZ: NaN,
+            stuckTimer: 0,
           });
         }
       }
@@ -1827,16 +1861,56 @@ export class GameEngine {
   }
 
   private moveToward(
-    entity: { rig: CharacterRig; facing: number },
+    entity: {
+      rig: CharacterRig;
+      facing: number;
+      path: Vec2[];
+      pathGoalX: number;
+      pathGoalZ: number;
+      stuckTimer: number;
+    },
     target: THREE.Vector3,
     speed: number,
     dt: number
   ): number {
     const pos = entity.rig.group.position;
-    const dx = target.x - pos.x;
-    const dz = target.z - pos.z;
+    const targetDist = Math.hypot(target.x - pos.x, target.z - pos.z);
+    if (targetDist < 0.2) {
+      entity.path.length = 0;
+      entity.stuckTimer = 0;
+      return 0;
+    }
+
+    const goalMoved =
+      Number.isNaN(entity.pathGoalX) ||
+      Math.hypot(target.x - entity.pathGoalX, target.z - entity.pathGoalZ) > 0.5;
+    if (entity.path.length === 0 || goalMoved || entity.stuckTimer > 0.45) {
+      entity.path = findNavPath(
+        this.npcNavGrid,
+        { x: pos.x, z: pos.z },
+        { x: target.x, z: target.z }
+      );
+      entity.pathGoalX = target.x;
+      entity.pathGoalZ = target.z;
+      entity.stuckTimer = 0;
+    }
+
+    while (entity.path.length > 1) {
+      const wp = entity.path[0];
+      if (Math.hypot(wp.x - pos.x, wp.z - pos.z) < 0.42) {
+        entity.path.shift();
+      } else {
+        break;
+      }
+    }
+
+    const activeWp = entity.path.length > 0 ? entity.path[0] : { x: target.x, z: target.z };
+    const dx = activeWp.x - pos.x;
+    const dz = activeWp.z - pos.z;
     const dist = Math.hypot(dx, dz);
-    if (dist < 0.2) return 0;
+    if (dist < 1e-4) {
+      return 0;
+    }
 
     const dirX = dx / dist;
     const dirZ = dz / dist;
@@ -1846,7 +1920,7 @@ export class GameEngine {
 
     pos.x += dirX * step;
     pos.z += dirZ * step;
-    const hit = resolveWorldCollisions(
+    resolveWorldCollisions(
       pos,
       NPC_RADIUS,
       this.colliders.aabbs,
@@ -1854,26 +1928,14 @@ export class GameEngine {
       WORLD_BOUNDS
     );
 
-    let movedX = pos.x - prevX;
-    let movedZ = pos.z - prevZ;
-    let actualSpeed = Math.hypot(movedX, movedZ) / Math.max(dt, 1e-4);
+    const movedX = pos.x - prevX;
+    const movedZ = pos.z - prevZ;
+    const actualSpeed = Math.hypot(movedX, movedZ) / Math.max(dt, 1e-4);
 
-    // Tangent steering around stalls when blocked directly
-    if (hit && actualSpeed < speed * 0.35) {
-      const tanX = -dirZ;
-      const tanZ = dirX;
-      const tryA: Vec2 = { x: prevX + tanX * step, z: prevZ + tanZ * step };
-      resolveWorldCollisions(tryA, NPC_RADIUS, this.colliders.aabbs, this.colliders.circles, WORLD_BOUNDS);
-      const tryB: Vec2 = { x: prevX - tanX * step, z: prevZ - tanZ * step };
-      resolveWorldCollisions(tryB, NPC_RADIUS, this.colliders.aabbs, this.colliders.circles, WORLD_BOUNDS);
-      const dA = Math.hypot(target.x - tryA.x, target.z - tryA.z);
-      const dB = Math.hypot(target.x - tryB.x, target.z - tryB.z);
-      const pick = dA <= dB ? tryA : tryB;
-      pos.x = pick.x;
-      pos.z = pick.z;
-      movedX = pos.x - prevX;
-      movedZ = pos.z - prevZ;
-      actualSpeed = Math.hypot(movedX, movedZ) / Math.max(dt, 1e-4);
+    if (actualSpeed < speed * 0.25) {
+      entity.stuckTimer += dt;
+    } else {
+      entity.stuckTimer = 0;
     }
 
     if (actualSpeed > 0.2) {
@@ -1916,6 +1978,13 @@ export class GameEngine {
       [1.55, 0.35],
     ];
     const [ox, oz] = browseSlots[this.nextEntityId % browseSlots.length];
+    const safeTarget = sanitizeTargetPoint(
+      layout.shelfPos.clone().add(new THREE.Vector3(ox, 0, oz)),
+      NPC_RADIUS,
+      this.colliders.aabbs,
+      this.colliders.circles,
+      WORLD_BOUNDS
+    );
     this.customers.push({
       id: this.nextEntityId++,
       rig,
@@ -1928,9 +1997,13 @@ export class GameEngine {
       browseTimer: 0,
       waitTimer: 0,
       queuedAt: 0,
-      targetPos: layout.shelfPos.clone().add(new THREE.Vector3(ox, 0, oz)),
+      targetPos: new THREE.Vector3(safeTarget.x, 0, safeTarget.z),
       facing: Math.PI,
       hasBag: false,
+      path: [],
+      pathGoalX: NaN,
+      pathGoalZ: NaN,
+      stuckTimer: 0,
     });
   }
 
@@ -2007,18 +2080,9 @@ export class GameEngine {
         }
       } else if (c.state === 'to_queue') {
         const pos = c.rig.group.position;
-        // Route customers coming from shelves cleanly around the LEFT side of the checkout
-        // counter so they never get stuck behind the register on the cashier mat!
-        const behindCounter =
-          pos.z < CHECKOUT_POS.z + 0.6 &&
-          pos.x > CHECKOUT_POS.x - 2.0 &&
-          pos.x < CHECKOUT_POS.x + 2.1;
-        const steerGoal = behindCounter
-          ? new THREE.Vector3(CHECKOUT_POS.x - 2.35, 0, CHECKOUT_QUEUE_START.z)
-          : c.targetPos;
-        const movedSpeed = this.moveToward(c, steerGoal, spd, dt);
+        const movedSpeed = this.moveToward(c, c.targetPos, spd, dt);
         this.animateCharacter(c.rig, movedSpeed, true, dt);
-        if (!behindCounter && pos.distanceTo(c.targetPos) < 0.45) {
+        if (pos.distanceTo(c.targetPos) < 0.45) {
           c.state = 'queued';
           c.waitTimer = 0;
         }
