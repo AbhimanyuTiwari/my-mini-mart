@@ -50,6 +50,7 @@ export class UIManager {
   private toastLayer: HTMLElement;
 
   private activeModal: ModalKind = null;
+  private renderedModalKind: ModalKind = null;
   private questTab: 'quests' | 'achievements' = 'quests';
   private upgradeTab: 'gear' | 'decor' = 'gear';
   private offlineData: { elapsedSeconds: number; amount: number } | null = null;
@@ -460,6 +461,7 @@ export class UIManager {
     this.resetJoystick();
     this.activeModal = kind;
     if (!kind) {
+      this.renderedModalKind = null;
       this.modalLayer.classList.remove('open');
       this.modalLayer.innerHTML = '';
       return;
@@ -470,6 +472,7 @@ export class UIManager {
 
   public closeModal(): void {
     this.activeModal = null;
+    this.renderedModalKind = null;
     this.modalLayer.classList.remove('open');
     this.modalLayer.innerHTML = '';
   }
@@ -814,66 +817,91 @@ export class UIManager {
       `;
     }
 
-    this.modalLayer.innerHTML = `
-      <div class="modal-card">
-        <div class="modal-header">
-          <h2 class="modal-title">${title}</h2>
-          ${closable ? '<button class="modal-close" id="btn-modal-close">✕</button>' : ''}
+    const existingCard = this.modalLayer.querySelector('.modal-card');
+    const existingBody = existingCard?.querySelector('.modal-body') as HTMLElement | null;
+    if (this.renderedModalKind === m && existingCard && existingBody) {
+      const prevScroll = existingBody.scrollTop;
+      const titleEl = existingCard.querySelector('.modal-title');
+      if (titleEl) titleEl.textContent = title;
+      const headerEl = existingCard.querySelector('.modal-header');
+      const closeBtnEl = existingCard.querySelector('#btn-modal-close');
+      if (closable && !closeBtnEl && headerEl) {
+        headerEl.insertAdjacentHTML('beforeend', '<button class="modal-close" id="btn-modal-close">✕</button>');
+      } else if (!closable && closeBtnEl) {
+        closeBtnEl.remove();
+      }
+      existingBody.innerHTML = bodyHtml;
+      existingBody.scrollTop = prevScroll;
+    } else {
+      this.renderedModalKind = m;
+      this.modalLayer.innerHTML = `
+        <div class="modal-card">
+          <div class="modal-header">
+            <h2 class="modal-title">${title}</h2>
+            ${closable ? '<button class="modal-close" id="btn-modal-close">✕</button>' : ''}
+          </div>
+          <div class="modal-body">${bodyHtml}</div>
         </div>
-        <div class="modal-body">${bodyHtml}</div>
-      </div>
-    `;
+      `;
+    }
 
     this.bindModalEvents();
   }
 
   private bindModalEvents(): void {
     const save = this.engine.getSave();
-    document.getElementById('btn-modal-close')?.addEventListener('click', () => {
-      audio.playClick();
-      this.closeModal();
-    });
+    const closeBtn = document.getElementById('btn-modal-close');
+    if (closeBtn) {
+      closeBtn.onclick = (e) => {
+        e.stopPropagation();
+        audio.playClick();
+        this.closeModal();
+      };
+    }
 
     this.modalLayer.querySelectorAll('[data-utab]').forEach((el) => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
         this.upgradeTab = el.getAttribute('data-utab') as 'gear' | 'decor';
         this.renderModal();
       });
     });
 
     this.modalLayer.querySelectorAll('[data-qtab]').forEach((el) => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
         this.questTab = el.getAttribute('data-qtab') as 'quests' | 'achievements';
         this.renderModal();
       });
     });
 
     this.modalLayer.querySelectorAll('[data-upgrade]').forEach((el) => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
         const id = el.getAttribute('data-upgrade') as Parameters<GameEngine['applyUpgrade']>[0];
         this.engine.applyUpgrade(id);
-        this.renderModal();
       });
     });
 
     this.modalLayer.querySelectorAll('[data-decor]').forEach((el) => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
         const id = el.getAttribute('data-decor') as Parameters<GameEngine['selectOrBuyDecor']>[0];
         this.engine.selectOrBuyDecor(id);
-        this.renderModal();
       });
     });
 
     this.modalLayer.querySelectorAll('[data-hire]').forEach((el) => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
         const role = el.getAttribute('data-hire') as Parameters<GameEngine['hireWorker']>[0];
         this.engine.hireWorker(role);
-        this.renderModal();
       });
     });
 
     this.modalLayer.querySelectorAll('[data-store]').forEach((el) => {
-      el.addEventListener('click', async () => {
+      el.addEventListener('click', async (e) => {
+        e.stopPropagation();
         const sid = el.getAttribute('data-store') as Parameters<GameEngine['switchOrUnlockStore']>[0];
         const res = this.engine.switchOrUnlockStore(sid);
         if (res.switched) {
@@ -883,7 +911,8 @@ export class UIManager {
       });
     });
 
-    document.getElementById('btn-prestige')?.addEventListener('click', async () => {
+    document.getElementById('btn-prestige')?.addEventListener('click', async (e) => {
+      e.stopPropagation();
       if (this.engine.performPrestige()) {
         this.closeModal();
         await ads.maybeShowInterstitial(save, 'prestige', false);
@@ -891,33 +920,37 @@ export class UIManager {
     });
 
     this.modalLayer.querySelectorAll('[data-quest]').forEach((el) => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
         this.engine.claimQuest(el.getAttribute('data-quest')!);
-        this.renderModal();
       });
     });
 
     this.modalLayer.querySelectorAll('[data-ach]').forEach((el) => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
         this.engine.claimAchievement(el.getAttribute('data-ach')!);
-        this.renderModal();
       });
     });
 
-    document.getElementById('btn-daily-claim')?.addEventListener('click', () => {
-      if (this.engine.claimDailyReward(false)) this.renderModal();
+    document.getElementById('btn-daily-claim')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.engine.claimDailyReward(false)) this.closeModal();
     });
 
     document.getElementById('btn-daily-double')?.addEventListener('click', async (e) => {
+      e.stopPropagation();
       const btn = e.currentTarget as HTMLButtonElement;
       btn.disabled = true;
       const ok = await ads.showRewarded(save, 'daily_double', '2x Daily Login Reward');
       if (ok) {
-        this.engine.claimDailyReward(true);
+        if (this.engine.claimDailyReward(true)) {
+          this.closeModal();
+        }
       } else {
         this.showToast('Ad not ready yet — try again shortly!', 'info');
+        if (this.activeModal === 'daily') this.renderModal();
       }
-      this.renderModal();
     });
 
     this.modalLayer.querySelectorAll('[data-modal-boost]').forEach((el) => {

@@ -51,7 +51,10 @@ function boot(): void {
   // Play button dismisses splash screen and unlocks audio
   const splash = document.getElementById('splash-overlay')!;
   const playBtn = document.getElementById('btn-play')!;
+  let gameStarted = false;
   playBtn.addEventListener('click', () => {
+    if (gameStarted) return;
+    gameStarted = true;
     audio.unlock();
     audio.playUpgrade();
     splash.classList.add('hidden');
