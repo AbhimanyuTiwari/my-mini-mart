@@ -34,7 +34,7 @@ function boot(): void {
   const engine = new GameEngine(container, save, {
     onHudUpdate: (snapshot) => ui?.updateHUD(snapshot),
     onToast: (msg, tone) => ui?.showToast(msg, tone),
-    onFloatingLabels: (labels, badges) => ui?.renderWorldLayer(labels, badges),
+    onFloatingLabels: (labels, badges, edgeAlerts) => ui?.renderWorldLayer(labels, badges, edgeAlerts),
     onLevelUp: (level, gems) => {
       ui?.showToast(`🎉 Level ${level}! +${gems}💎`, 'gold');
       audio.playUnlock();

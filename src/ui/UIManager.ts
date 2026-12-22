@@ -75,7 +75,10 @@ export class UIManager {
   // Flicker-free world-projected DOM element caches
   private badgeEls = new Map<string, { el: HTMLElement; html: string }>();
   private labelEls = new Map<string, HTMLElement>();
+  private alertEls = new Map<string, { el: HTMLElement; html: string }>();
   private offlineClaiming = false;
+  private dragHintEl: HTMLElement | null = null;
+  private dragHintDismissed = false;
 
   constructor(engine: GameEngine) {
     this.engine = engine;
@@ -149,6 +152,8 @@ export class UIManager {
         </button>
       </div>
 
+      <div class="drag-hint" id="drag-hint">👆 Drag anywhere to move</div>
+
       <div class="joystick-zone" id="joystick-zone">
         <div class="joystick-knob" id="joystick-knob"></div>
       </div>
@@ -181,6 +186,7 @@ export class UIManager {
     this.elCarryChip = document.getElementById('hud-carry')!;
     this.elDotQuests = document.getElementById('dot-quests')!;
     this.elDotDaily = document.getElementById('dot-daily')!;
+    this.dragHintEl = document.getElementById('drag-hint');
 
     document.getElementById('btn-settings')!.addEventListener('click', () => {
       audio.playClick();
@@ -218,36 +224,28 @@ export class UIManager {
     let startY = 0;
     let startTime = 0;
     let isDragging = false;
-    let captureTarget: HTMLElement | null = null;
-    const maxRadius = 48;
+    const maxRadius = 46;
 
     const placeZone = (cx: number, cy: number) => {
-      const margin = 58;
+      const margin = 56;
       const x = Math.max(margin, Math.min(window.innerWidth - margin, cx));
       const y = Math.max(margin, Math.min(window.innerHeight - margin, cy));
       zone.style.left = `${x}px`;
       zone.style.top = `${y}px`;
-      zone.style.bottom = 'auto';
       return { x, y };
     };
 
-    const reset = () => {
-      if (captureTarget && activeId !== null) {
-        try {
-          if (captureTarget.hasPointerCapture(activeId)) {
-            captureTarget.releasePointerCapture(activeId);
-          }
-        } catch {
-          // Ignore browsers rejecting release after cancel
-        }
+    const dismissHint = () => {
+      if (!this.dragHintDismissed) {
+        this.dragHintDismissed = true;
+        this.dragHintEl?.classList.add('hidden');
       }
+    };
+
+    const reset = () => {
       activeId = null;
-      captureTarget = null;
       isDragging = false;
       zone.classList.remove('active');
-      zone.style.left = '';
-      zone.style.top = '';
-      zone.style.bottom = '';
       knob.style.transform = 'translate3d(0px, 0px, 0px)';
       this.engine.setJoystickVector(0, 0);
     };
@@ -260,12 +258,14 @@ export class UIManager {
 
       if (!isDragging && dist > 6) {
         isDragging = true;
+        zone.classList.add('active');
+        dismissHint();
       }
       if (!isDragging) return;
 
       // Smoothly pull floating anchor when dragging far for instant reversals
-      if (dist > maxRadius * 1.4) {
-        const pull = dist - maxRadius * 1.4;
+      if (dist > maxRadius * 1.35) {
+        const pull = dist - maxRadius * 1.35;
         const nextAnchor = placeZone(
           startX + (dx / dist) * pull,
           startY + (dy / dist) * pull
@@ -287,7 +287,7 @@ export class UIManager {
       this.engine.setJoystickVector(kx / maxRadius, ky / maxRadius);
     };
 
-    const onDown = (e: PointerEvent, fromRestingZone: boolean) => {
+    const onDown = (e: PointerEvent) => {
       if (activeId !== null) return;
       if (!splash.classList.contains('hidden')) return;
       if (this.activeModal !== null) return;
@@ -295,58 +295,35 @@ export class UIManager {
 
       activeId = e.pointerId;
       startTime = performance.now();
-      isDragging = fromRestingZone;
+      isDragging = false;
 
-      const anchor = fromRestingZone
-        ? (() => {
-            const r = zone.getBoundingClientRect();
-            return placeZone(r.left + r.width / 2, r.top + r.height / 2);
-          })()
-        : placeZone(e.clientX, e.clientY);
-
+      const anchor = placeZone(e.clientX, e.clientY);
       startX = anchor.x;
       startY = anchor.y;
-      zone.classList.add('active');
-
-      const target = e.currentTarget as HTMLElement;
-      captureTarget = target;
-      try {
-        target.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if capture is unavailable
-      }
-      if (fromRestingZone) {
-        updateStick(e.clientX, e.clientY);
-      }
+      knob.style.transform = 'translate3d(0px, 0px, 0px)';
     };
 
     const onMove = (e: PointerEvent) => {
       if (activeId !== e.pointerId) return;
-      e.stopPropagation();
       updateStick(e.clientX, e.clientY);
     };
 
     const onUp = (e: PointerEvent) => {
       if (activeId !== e.pointerId) return;
-      e.stopPropagation();
       const wasTap = !isDragging && performance.now() - startTime < 280;
       const tapX = e.clientX;
       const tapY = e.clientY;
       reset();
       if (wasTap) {
+        dismissHint();
         this.engine.setTapTargetFromClientPos(tapX, tapY);
       }
     };
 
-    zone.addEventListener('pointerdown', (e) => onDown(e, true));
-    zone.addEventListener('pointermove', onMove);
-    zone.addEventListener('pointerup', onUp);
-    zone.addEventListener('pointercancel', reset);
-
-    canvasContainer.addEventListener('pointerdown', (e) => onDown(e, false));
-    canvasContainer.addEventListener('pointermove', onMove);
-    canvasContainer.addEventListener('pointerup', onUp);
-    canvasContainer.addEventListener('pointercancel', reset);
+    canvasContainer.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', onUp, { passive: true });
+    window.addEventListener('pointercancel', reset, { passive: true });
   }
 
   public updateHUD(hud: HUDStateSnapshot): void {
@@ -370,7 +347,11 @@ export class UIManager {
     this.elFeverFill.style.width = `${Math.round(hud.feverProgress * 100)}%`;
 
     const prodEmoji = hud.carriedProduct ? PRODUCTS[hud.carriedProduct].emoji : '🧺';
-    this.elCarryChip.textContent = `${prodEmoji} ${hud.carriedCount}/${hud.carriedCapacity}`;
+    const isMax = hud.carriedCount >= hud.carriedCapacity && hud.carriedCapacity > 0;
+    this.elCarryChip.textContent = isMax
+      ? `${prodEmoji} MAX (${hud.carriedCount})`
+      : `${prodEmoji} ${hud.carriedCount}/${hud.carriedCapacity}`;
+    this.elCarryChip.classList.toggle('full', isMax);
 
     const qReady = hud.readyQuestCount + hud.readyAchievementCount;
     this.elDotQuests.style.display = qReady > 0 ? 'inline-flex' : 'none';
@@ -380,7 +361,8 @@ export class UIManager {
 
   public renderWorldLayer(
     labels: { id: string; x: number; y: number; text: string; color: string; opacity: number; scale: number; big?: boolean }[],
-    badges: { key: string; x: number; y: number; html: string; kind: string }[]
+    badges: { key: string; x: number; y: number; html: string; kind: string }[],
+    edgeAlerts: { key: string; x: number; y: number; angleDeg: number; emoji: string; kind: string }[] = []
   ): void {
     // Diff badges by key to preserve CSS animations and eliminate 60fps DOM thrashing
     const seenBadges = new Set<string>();
@@ -404,6 +386,32 @@ export class UIManager {
       if (!seenBadges.has(key)) {
         entry.el.remove();
         this.badgeEls.delete(key);
+      }
+    }
+
+    // Diff off-screen directional edge alerts (animate inner span so wrapper translate3d stays exact!)
+    const seenAlerts = new Set<string>();
+    for (const a of edgeAlerts) {
+      seenAlerts.add(a.key);
+      const html = `<span class="edge-alert-inner ${a.kind}"><span class="edge-alert-icon">${a.emoji}</span><span class="edge-alert-bang">!</span><span class="edge-alert-arrow" style="transform:rotate(${a.angleDeg.toFixed(0)}deg)">▸</span></span>`;
+      let entry = this.alertEls.get(a.key);
+      if (!entry) {
+        const el = document.createElement('div');
+        el.className = 'edge-alert';
+        el.innerHTML = html;
+        this.worldLayer.appendChild(el);
+        entry = { el, html };
+        this.alertEls.set(a.key, entry);
+      } else if (entry.html !== html) {
+        entry.el.innerHTML = html;
+        entry.html = html;
+      }
+      entry.el.style.transform = `translate3d(${a.x.toFixed(1)}px, ${a.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+    }
+    for (const [key, entry] of this.alertEls.entries()) {
+      if (!seenAlerts.has(key)) {
+        entry.el.remove();
+        this.alertEls.delete(key);
       }
     }
 

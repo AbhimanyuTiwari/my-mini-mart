@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AudioService } from '../src/core/audio';
+import { createEmptyStoreProgress } from '../src/core/economy';
 import {
   distanceToAABB,
   makeAABB,
@@ -7,10 +8,15 @@ import {
   resolveCircleAABB,
   resolveWorldCollisions,
   sanitizeTargetPoint,
+  screenInputToWorldXZ,
 } from '../src/game/physics';
 import {
+  CASH_PILE_POS,
+  CHECKOUT_MAT_POS,
+  DELIVERY_MAT_POS,
   getWorldColliders,
   STATION_LAYOUTS,
+  TRASH_MAT_POS,
   WORLD_BOUNDS,
 } from '../src/game/worldBuilder';
 
@@ -107,6 +113,70 @@ describe('Physics & Collision', () => {
 
     resolveWorldCollisions(player, playerRadius + 0.02, afterUnlock.aabbs, afterUnlock.circles, WORLD_BOUNDS);
     expect(distanceToAABB(player, cornBox)).toBeGreaterThanOrEqual(playerRadius);
+  });
+
+  it('keeps all 6 stations, trash bin, and interaction mats completely overlap-free', () => {
+    const allIds = STATION_LAYOUTS.map((l) => l.productId);
+    const { aabbs, circles } = getWorldColliders(allIds);
+    expect(aabbs.some((a) => a.id === 'trash_bin')).toBe(true);
+
+    // No two AABB colliders overlap
+    for (let i = 0; i < aabbs.length; i++) {
+      for (let j = i + 1; j < aabbs.length; j++) {
+        const a = aabbs[i];
+        const b = aabbs[j];
+        const overlapX = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+        const overlapZ = Math.min(a.maxZ, b.maxZ) - Math.max(a.minZ, b.minZ);
+        expect(overlapX > 0 && overlapZ > 0, `Collider overlap: ${a.id} vs ${b.id}`).toBe(false);
+      }
+    }
+
+    // All interaction mats sit outside every static AABB and circle collider
+    const mats: [string, { x: number; z: number }][] = [
+      ['checkout_mat', CHECKOUT_MAT_POS],
+      ['cash_pile', CASH_PILE_POS],
+      ['trash_mat', TRASH_MAT_POS],
+      ['delivery_mat', DELIVERY_MAT_POS],
+    ];
+    for (const l of STATION_LAYOUTS) {
+      mats.push([`producer_mat_${l.productId}`, l.producerMatPos]);
+      mats.push([`shelf_mat_${l.productId}`, l.shelfMatPos]);
+    }
+    for (const [label, pt] of mats) {
+      for (const box of aabbs) {
+        expect(distanceToAABB(pt, box), `${label} inside ${box.id}`).toBeGreaterThan(0.15);
+      }
+      for (const c of circles) {
+        expect(Math.hypot(pt.x - c.x, pt.z - c.z), `${label} inside ${c.id}`).toBeGreaterThan(c.radius + 0.15);
+      }
+    }
+  });
+
+  it('projects screen joystick input accurately along camera basis vectors', () => {
+    // Camera facing -Z, right is +X
+    const fwd = screenInputToWorldXZ(0, -1, 1, 0, 0, -1);
+    expect(fwd.x).toBeCloseTo(0, 5);
+    expect(fwd.z).toBeCloseTo(-1, 5);
+
+    const right = screenInputToWorldXZ(1, 0, 1, 0, 0, -1);
+    expect(right.x).toBeCloseTo(1, 5);
+    expect(right.z).toBeCloseTo(0, 5);
+
+    // Rotated 90deg camera: forward is -X, right is -Z
+    const rotRight = screenInputToWorldXZ(1, 0, 0, -1, -1, 0);
+    expect(rotRight.x).toBeCloseTo(0, 5);
+    expect(rotRight.z).toBeCloseTo(-1, 5);
+
+    const rotUp = screenInputToWorldXZ(0, -1, 0, -1, -1, 0);
+    expect(rotUp.x).toBeCloseTo(-1, 5);
+    expect(rotUp.z).toBeCloseTo(0, 5);
+  });
+
+  it('initializes unlockPaid cleanly for progressive unlock persistence', () => {
+    const progress = createEmptyStoreProgress();
+    for (const l of STATION_LAYOUTS) {
+      expect(progress.unlockPaid[l.productId]).toBe(0);
+    }
   });
 });
 

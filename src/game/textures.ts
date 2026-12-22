@@ -268,3 +268,203 @@ export function getCowSpotTexture(): THREE.CanvasTexture {
   }
   return finalizeTexture(key, canvas, 1, 1);
 }
+
+/**
+ * Crisp My Mini Mart-style painted floor unlock decal.
+ * Mutates the passed canvas in place so dynamic CanvasTextures stay allocation-free.
+ */
+export function drawUnlockPadCanvas(
+  canvas: HTMLCanvasElement,
+  emoji: string,
+  name: string,
+  remainingText: string,
+  progress01: number,
+  affordable: boolean
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const p = Math.max(0, Math.min(1, progress01));
+  const pad = 12;
+  const rw = w - pad * 2;
+  const rh = h - pad * 2;
+  const radius = 26;
+
+  // Base rounded mat
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(pad, pad, rw, rh, radius);
+  ctx.fillStyle = affordable ? 'rgba(22, 163, 74, 0.28)' : 'rgba(55, 42, 28, 0.42)';
+  ctx.fill();
+  ctx.clip();
+
+  // Rising fill bar representing partial payment progress
+  if (p > 0.001) {
+    const fillH = rh * p;
+    const grad = ctx.createLinearGradient(0, pad + rh - fillH, 0, pad + rh);
+    grad.addColorStop(0, '#4ade80');
+    grad.addColorStop(1, '#16a34a');
+    ctx.fillStyle = grad;
+    ctx.fillRect(pad, pad + rh - fillH, rw, fillH);
+  }
+  ctx.restore();
+
+  // Crisp white corner-bracket border (inspired by My Mini Mart)
+  const bLen = 40;
+  ctx.strokeStyle = affordable ? '#fef08a' : '#ffffff';
+  ctx.lineWidth = 8;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const corners: [number, number, number, number][] = [
+    [pad, pad, 1, 1],
+    [pad + rw, pad, -1, 1],
+    [pad, pad + rh, 1, -1],
+    [pad + rw, pad + rh, -1, -1],
+  ];
+  for (const [cx, cy, sx, sy] of corners) {
+    ctx.beginPath();
+    ctx.moveTo(cx + sx * bLen, cy);
+    ctx.lineTo(cx + sx * 14, cy);
+    ctx.quadraticCurveTo(cx, cy, cx, cy + sy * 14);
+    ctx.lineTo(cx, cy + sy * bLen);
+    ctx.stroke();
+  }
+
+  // Subtle dashed inner outline
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([10, 8]);
+  ctx.beginPath();
+  ctx.roundRect(pad + 10, pad + 10, rw - 20, rh - 20, radius - 8);
+  ctx.stroke();
+  ctx.restore();
+
+  // Centered emoji icon
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '60px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+  ctx.fillText(emoji, w / 2, 64);
+
+  // Station name with crisp dark outline
+  ctx.font = '800 26px "Fredoka", "Nunito", sans-serif';
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#1f2937';
+  ctx.strokeText(name, w / 2, 118);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(name, w / 2, 118);
+
+  // Green cash bill icon + remaining price
+  const priceY = 160;
+  ctx.font = '800 32px "Fredoka", "Nunito", sans-serif';
+  const priceW = ctx.measureText(remainingText).width;
+  const billW = 38;
+  const gap = 10;
+  const totalW = billW + gap + priceW;
+  const startX = (w - totalW) / 2;
+
+  // Mini green bill
+  ctx.save();
+  ctx.translate(startX + billW / 2, priceY);
+  ctx.rotate(-0.12);
+  ctx.fillStyle = '#16a34a';
+  ctx.strokeStyle = '#14532d';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(-18, -11, 36, 22, 4);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#86efac';
+  ctx.beginPath();
+  ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.textAlign = 'left';
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = '#1f2937';
+  ctx.strokeText(remainingText, startX + billW + gap, priceY + 2);
+  ctx.fillStyle = affordable ? '#fef08a' : '#ffffff';
+  ctx.fillText(remainingText, startX + billW + gap, priceY + 2);
+}
+
+/**
+ * Cached wooden-bordered sign displaying a product emoji on the back of shelves.
+ */
+export function getProductSignTexture(emoji: string, accentColor: string): THREE.CanvasTexture {
+  const key = `prod_sign_${emoji}_${accentColor}`;
+  if (textureCache.has(key)) return textureCache.get(key)!;
+  const [canvas, ctx] = makeCanvas(128, 128);
+
+  ctx.fillStyle = accentColor;
+  ctx.beginPath();
+  ctx.roundRect(0, 0, 128, 128, 20);
+  ctx.fill();
+
+  ctx.fillStyle = '#fffdf8';
+  ctx.beginPath();
+  ctx.roundRect(10, 10, 108, 108, 14);
+  ctx.fill();
+
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.roundRect(16, 16, 96, 96, 10);
+  ctx.stroke();
+
+  if (emoji) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '72px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+    ctx.fillText(emoji, 64, 68);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Clean rounded-rectangle floor interaction mat with subtle border.
+ */
+export function getFloorMatTexture(
+  fillColor: string,
+  borderColor: string,
+  icon?: string
+): THREE.CanvasTexture {
+  const key = `floor_mat_${fillColor}_${borderColor}_${icon ?? ''}`;
+  if (textureCache.has(key)) return textureCache.get(key)!;
+  const [canvas, ctx] = makeCanvas(192, 192);
+  ctx.clearRect(0, 0, 192, 192);
+
+  ctx.fillStyle = fillColor;
+  ctx.beginPath();
+  ctx.roundRect(16, 16, 160, 160, 32);
+  ctx.fill();
+
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 10;
+  ctx.setLineDash([22, 14]);
+  ctx.beginPath();
+  ctx.roundRect(18, 18, 156, 156, 30);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  if (icon) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.globalAlpha = 0.72;
+    ctx.font = '56px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+    ctx.fillText(icon, 96, 98);
+    ctx.globalAlpha = 1;
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  textureCache.set(key, tex);
+  return tex;
+}

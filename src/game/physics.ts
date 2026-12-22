@@ -203,3 +203,28 @@ export function resolveCharacterSeparation(
   b.z += nz * overlap * weightB;
   return true;
 }
+
+/**
+ * Project screen-space joystick input (dx right, dy down) onto normalized horizontal
+ * camera right & forward vectors so dragging ALWAYS matches the visible screen direction.
+ */
+export function screenInputToWorldXZ(
+  dx: number,
+  dy: number,
+  camRightX: number,
+  camRightZ: number,
+  camFwdX: number,
+  camFwdZ: number
+): Vec2 {
+  const rLen = Math.hypot(camRightX, camRightZ) || 1;
+  const fLen = Math.hypot(camFwdX, camFwdZ) || 1;
+  const rx = camRightX / rLen;
+  const rz = camRightZ / rLen;
+  const fx = camFwdX / fLen;
+  const fz = camFwdZ / fLen;
+  const screenUp = -dy;
+  return {
+    x: rx * dx + fx * screenUp,
+    z: rz * dx + fz * screenUp,
+  };
+}

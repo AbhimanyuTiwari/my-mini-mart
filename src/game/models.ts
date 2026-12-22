@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ProductId } from '../config/types';
 import {
   getCowSpotTexture,
+  getProductSignTexture,
   getSoilTexture,
   getStripedAwningTexture,
   getWoodPlankTexture,
@@ -267,15 +268,15 @@ export function createCharacter(options: {
   const body = new THREE.Group();
   group.add(body);
 
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.52 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.45 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.45 });
+  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.36 });
   const pantsMat = new THREE.MeshStandardMaterial({
     color: isVip ? '#7c2d12' : '#334155',
-    roughness: 0.65,
+    roughness: 0.52,
   });
   const shoeMat = new THREE.MeshStandardMaterial({
     color: isPlayer ? '#ef4444' : isVip ? '#d97706' : '#1e293b',
-    roughness: 0.42,
+    roughness: 0.38,
   });
 
   // Hip-pivoted legs + cute sneakers (bottom of sole sits right at y ≈ 0.0)
@@ -426,13 +427,20 @@ export function createCharacter(options: {
     headGroup.add(backHair, cap, brim);
 
     if (isPlayer) {
-      const emblem = new THREE.Mesh(
-        new THREE.CircleGeometry(0.085, 12),
+      const panel = new THREE.Mesh(
+        new THREE.BoxGeometry(0.28, 0.14, 0.08),
         new THREE.MeshBasicMaterial({ color: '#ffffff' })
       );
-      emblem.position.set(0, 0.63, 0.26);
-      emblem.rotation.x = -0.45;
-      headGroup.add(emblem);
+      panel.position.set(0, 0.64, 0.25);
+      panel.rotation.x = -0.35;
+      headGroup.add(panel);
+      const stripe = new THREE.Mesh(
+        new THREE.BoxGeometry(0.26, 0.05, 0.09),
+        new THREE.MeshBasicMaterial({ color: '#22c55e' })
+      );
+      stripe.position.set(0, 0.62, 0.265);
+      stripe.rotation.x = -0.35;
+      headGroup.add(stripe);
     }
   } else {
     const hair = new THREE.Mesh(
@@ -663,15 +671,15 @@ export function createProducerStationMesh(
     grill.position.set(0, 0.96, 0);
     g.add(grill);
     const awning = new THREE.Mesh(
-      new THREE.BoxGeometry(2.7, 0.2, 1.3),
-      new THREE.MeshStandardMaterial({ map: getStripedAwningTexture('#b91c1c', '#fff7ed'), roughness: 0.6 })
+      new THREE.BoxGeometry(2.7, 0.18, 0.95),
+      new THREE.MeshStandardMaterial({ map: getStripedAwningTexture('#b91c1c', '#fff7ed'), roughness: 0.55 })
     );
-    awning.position.set(0, 2.25, 0.1);
+    awning.position.set(0, 2.35, -0.35);
     awning.rotation.x = 0.22;
     g.add(awning);
     for (const px of [-1.15, 1.15]) {
-      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.4, 8), woodMat);
-      p.position.set(px, 1.55, -0.55);
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.5, 8), woodMat);
+      p.position.set(px, 1.6, -0.68);
       g.add(p);
     }
   } else {
@@ -692,10 +700,10 @@ export function createProducerStationMesh(
     brass.position.set(0.32, 1.28, 0.26);
     g.add(brass);
     const awning = new THREE.Mesh(
-      new THREE.BoxGeometry(2.7, 0.22, 1.35),
+      new THREE.BoxGeometry(2.7, 0.2, 0.95),
       new THREE.MeshStandardMaterial({ map: getStripedAwningTexture(awningA, awningB), roughness: 0.55 })
     );
-    awning.position.set(0, 2.35, 0.12);
+    awning.position.set(0, 2.4, -0.35);
     awning.rotation.x = 0.22;
     g.add(awning);
     for (const px of [-1.15, 1.15]) {
@@ -703,7 +711,7 @@ export function createProducerStationMesh(
         new THREE.CylinderGeometry(0.06, 0.06, 1.5, 8),
         new THREE.MeshStandardMaterial({ color: '#451a03', roughness: 0.5 })
       );
-      p.position.set(px, 1.6, -0.55);
+      p.position.set(px, 1.6, -0.68);
       g.add(p);
     }
   }
@@ -712,74 +720,207 @@ export function createProducerStationMesh(
   return g;
 }
 
-export function createShelfMesh(accentColor: string): THREE.Group {
+export function createShelfMesh(accentColor: string, emoji = ''): THREE.Group {
   const g = new THREE.Group();
-  const woodMat = new THREE.MeshStandardMaterial({ map: getWoodPlankTexture('#d9a066', '#9a6330'), roughness: 0.58 });
+  const woodMat = new THREE.MeshStandardMaterial({ map: getWoodPlankTexture('#d9a066', '#9a6330'), roughness: 0.55 });
   const accentMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.42 });
 
-  const base = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.82, 1.35), woodMat);
-  base.position.y = 0.41;
+  const base = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.8, 1.32), woodMat);
+  base.position.y = 0.4;
   g.add(base);
 
-  const trim = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.12, 1.44), accentMat);
-  trim.position.y = 0.84;
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(2.42, 0.12, 1.42), accentMat);
+  trim.position.y = 0.82;
   g.add(trim);
 
-  const backSign = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.36, 0.12), accentMat);
-  backSign.position.set(0, 1.18, -0.62);
-  g.add(backSign);
+  // Subtle lip around shelf bin top
+  const frontLip = new THREE.Mesh(new THREE.BoxGeometry(2.36, 0.14, 0.1), woodMat);
+  frontLip.position.set(0, 0.9, 0.62);
+  g.add(frontLip);
+
+  // Upright wooden sign board with clear product emoji
+  const signPost = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.42, 0.1), woodMat);
+  signPost.position.set(0, 1.0, -0.6);
+  g.add(signPost);
+
+  const signBoard = new THREE.Mesh(
+    new THREE.BoxGeometry(0.96, 0.86, 0.12),
+    woodMat
+  );
+  signBoard.position.set(0, 1.38, -0.6);
+  g.add(signBoard);
+
+  if (emoji) {
+    const signFaceMat = new THREE.MeshBasicMaterial({
+      map: getProductSignTexture(emoji, accentColor),
+    });
+    const signFront = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 0.76), signFaceMat);
+    signFront.position.set(0, 1.38, -0.53);
+    const signBack = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 0.76), signFaceMat);
+    signBack.rotation.y = Math.PI;
+    signBack.position.set(0, 1.38, -0.67);
+    g.add(signFront, signBack);
+  }
 
   enableShadows(g, true, true);
   return g;
 }
 
-export function createCheckoutCounterMesh(awningA: string, awningB: string): THREE.Group {
+export function createCheckoutCounterMesh(awningA: string, _awningB: string): THREE.Group {
   const g = new THREE.Group();
-  const woodMat = new THREE.MeshStandardMaterial({ map: getWoodPlankTexture('#b97a45', '#7d4b23'), roughness: 0.55 });
-  const counter = new THREE.Mesh(new THREE.BoxGeometry(2.9, 1.0, 1.3), woodMat);
-  counter.position.y = 0.5;
+  const woodMat = new THREE.MeshStandardMaterial({ map: getWoodPlankTexture('#b97a45', '#7d4b23'), roughness: 0.52 });
+  const counter = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.96, 1.24), woodMat);
+  counter.position.y = 0.48;
   g.add(counter);
 
-  const top = new THREE.Mesh(
-    new THREE.BoxGeometry(3.05, 0.12, 1.42),
-    new THREE.MeshStandardMaterial({ color: '#fef9ef', roughness: 0.25 })
+  // Crisp accent band along customer-facing front
+  const frontBand = new THREE.Mesh(
+    new THREE.BoxGeometry(2.94, 0.18, 0.08),
+    new THREE.MeshStandardMaterial({ color: awningA, roughness: 0.4 })
   );
-  top.position.y = 1.04;
+  frontBand.position.set(0, 0.84, 0.62);
+  g.add(frontBand);
+
+  // Clean open-top counter slab (NO overhead awning blocking cashier visibility!)
+  const top = new THREE.Mesh(
+    new THREE.BoxGeometry(3.04, 0.12, 1.38),
+    new THREE.MeshStandardMaterial({ color: '#ecfdf5', roughness: 0.24 })
+  );
+  top.position.y = 0.99;
   g.add(top);
 
-  // Cute chunky cash register
+  // Cute chunky cash register on the left side
   const regBody = new THREE.Mesh(
-    new THREE.BoxGeometry(0.68, 0.42, 0.56),
-    new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.4, metalness: 0.3 })
+    new THREE.BoxGeometry(0.62, 0.36, 0.5),
+    new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.35, metalness: 0.3 })
   );
-  regBody.position.set(-0.6, 1.3, 0);
+  regBody.position.set(-0.65, 1.22, -0.05);
   g.add(regBody);
 
   const regScreen = new THREE.Mesh(
-    new THREE.BoxGeometry(0.46, 0.3, 0.08),
-    new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.65 })
+    new THREE.BoxGeometry(0.42, 0.26, 0.07),
+    new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.6 })
   );
-  regScreen.position.set(-0.6, 1.62, -0.15);
+  regScreen.position.set(-0.65, 1.5, -0.18);
+  regScreen.rotation.x = -0.22;
   g.add(regScreen);
 
-  // Striped overhead checkout canopy
-  const awning = new THREE.Mesh(
-    new THREE.BoxGeometry(3.2, 0.2, 1.5),
-    new THREE.MeshStandardMaterial({ map: getStripedAwningTexture(awningA, awningB), roughness: 0.55 })
+  // Mini card reader pad
+  const reader = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.12, 0.28),
+    new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.4 })
   );
-  awning.position.set(0, 2.55, 0.1);
-  awning.rotation.x = 0.18;
-  g.add(awning);
-  for (const px of [-1.35, 1.35]) {
-    const post = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.06, 0.06, 1.6, 8),
-      new THREE.MeshStandardMaterial({ color: '#fef3c7', roughness: 0.4 })
-    );
-    post.position.set(px, 1.8, -0.52);
-    g.add(post);
+  reader.position.set(-0.1, 1.11, 0.22);
+  reader.rotation.x = -0.28;
+  g.add(reader);
+
+  // Clear wooden bagging tray on the right side
+  const tray = new THREE.Mesh(
+    new THREE.BoxGeometry(0.95, 0.06, 0.78),
+    new THREE.MeshStandardMaterial({ color: '#d9a066', roughness: 0.55 })
+  );
+  tray.position.set(0.75, 1.07, 0);
+  g.add(tray);
+
+  enableShadows(g, true, true);
+  return g;
+}
+
+export function createTrashBinMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.45 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: '#14532d', roughness: 0.6 });
+  const wheelMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.8 });
+
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.86, 0.72), bodyMat);
+  body.position.y = 0.5;
+  g.add(body);
+
+  const rim = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.1, 0.8), darkMat);
+  rim.position.y = 0.92;
+  g.add(rim);
+
+  const cavity = new THREE.Mesh(
+    new THREE.BoxGeometry(0.68, 0.06, 0.62),
+    new THREE.MeshBasicMaterial({ color: '#0f172a' })
+  );
+  cavity.position.y = 0.955;
+  g.add(cavity);
+
+  // Hinged lid pivoted at the back edge so dumping items swings it open!
+  const lid = new THREE.Group();
+  lid.name = 'trash_lid';
+  lid.position.set(0, 0.95, -0.36);
+
+  const lidPlate = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.09, 0.78), bodyMat);
+  lidPlate.position.set(0, 0.04, 0.36);
+  lid.add(lidPlate);
+
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.07, 0.09), darkMat);
+  handle.position.set(0, 0.1, 0.56);
+  lid.add(handle);
+  g.add(lid);
+
+  for (const sx of [-0.36, 0.36]) {
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.1, 10), wheelMat);
+    wheel.rotation.z = Math.PI / 2;
+    wheel.position.set(sx, 0.14, -0.26);
+    g.add(wheel);
   }
 
   enableShadows(g, true, true);
+  return g;
+}
+
+export function createShoppingBagMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const bagMat = new THREE.MeshStandardMaterial({ color: '#d9a066', roughness: 0.7 });
+  const handleMat = new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.75 });
+
+  const bag = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.44, 0.28), bagMat);
+  bag.position.y = 0.22;
+  g.add(bag);
+
+  const stripe = new THREE.Mesh(
+    new THREE.BoxGeometry(0.44, 0.1, 0.3),
+    new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.5 })
+  );
+  stripe.position.y = 0.24;
+  g.add(stripe);
+
+  for (const sz of [-0.08, 0.08]) {
+    const h = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.018, 6, 10, Math.PI), handleMat);
+    h.position.set(0, 0.44, sz);
+    g.add(h);
+  }
+
+  enableShadows(g, true, true);
+  return g;
+}
+
+export function createGuideArrowMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const fillMat = new THREE.MeshStandardMaterial({
+    color: '#fde047',
+    emissive: '#f59e0b',
+    emissiveIntensity: 0.55,
+    roughness: 0.2,
+    metalness: 0.1,
+  });
+  const rimMat = new THREE.MeshBasicMaterial({ color: '#fef9c3' });
+
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.58, 12), fillMat);
+  shaft.position.y = 0.78;
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.56, 12), fillMat);
+  tip.rotation.x = Math.PI;
+  tip.position.y = 0.26;
+  const topCap = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.06, 12), rimMat);
+  topCap.position.y = 1.07;
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.045, 8, 16), rimMat);
+  collar.rotation.x = Math.PI / 2;
+  collar.position.y = 0.52;
+
+  g.add(shaft, tip, topCap, collar);
   return g;
 }
 

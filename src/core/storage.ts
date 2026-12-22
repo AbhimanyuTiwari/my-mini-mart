@@ -6,6 +6,7 @@ function mergeStore(base: ReturnType<typeof createEmptyStoreProgress>, raw?: Par
   if (!raw) return base;
   return {
     unlockedStations: Array.isArray(raw.unlockedStations) && raw.unlockedStations.length > 0 ? raw.unlockedStations : base.unlockedStations,
+    unlockPaid: { ...base.unlockPaid, ...(raw.unlockPaid ?? {}) },
     shelfCounts: { ...base.shelfCounts, ...(raw.shelfCounts ?? {}) },
     producerCounts: { ...base.producerCounts, ...(raw.producerCounts ?? {}) },
     workers: { ...base.workers, ...(raw.workers ?? {}) },

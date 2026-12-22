@@ -133,6 +133,7 @@ export interface DeliveryOrder {
 
 export interface StoreProgress {
   unlockedStations: ProductId[];
+  unlockPaid: Record<ProductId, number>;
   shelfCounts: Record<ProductId, number>;
   producerCounts: Record<ProductId, number>;
   workers: Record<WorkerRole, number>;

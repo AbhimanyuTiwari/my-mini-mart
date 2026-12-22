@@ -39,7 +39,13 @@ import {
 } from '../core/economy';
 import { haptics } from '../core/haptics';
 import { persistSave } from '../core/storage';
-import { CharacterRig, createCharacter, createProductMesh } from './models';
+import {
+  CharacterRig,
+  createCharacter,
+  createGuideArrowMesh,
+  createProductMesh,
+  createShoppingBagMesh,
+} from './models';
 import { ParticleSystem } from './particles';
 import {
   AABBCollider,
@@ -48,23 +54,28 @@ import {
   resolveCharacterSeparation,
   resolveWorldCollisions,
   sanitizeTargetPoint,
+  screenInputToWorldXZ,
   Vec2,
 } from './physics';
 import {
   BuiltWorld,
   buildMarketWorld,
   CASH_PILE_POS,
+  CHECKOUT_MAT_POS,
   CHECKOUT_POS,
   CHECKOUT_QUEUE_START,
+  DELIVERY_MAT_POS,
   DELIVERY_POS,
-  getCheckoutCollider,
   getDeliveryVanCollider,
   getProducerCollider,
   getShelfCollider,
+  getTrashBinCollider,
   getWorldColliders,
   PLAYER_SPAWN_POS,
   STATION_LAYOUTS,
   STORE_ENTRANCE_POS,
+  TRASH_BIN_POS,
+  TRASH_MAT_POS,
   WORLD_BOUNDS,
 } from './worldBuilder';
 
@@ -82,7 +93,29 @@ interface WorldBadge {
   key: string;
   worldPos: THREE.Vector3;
   html: string;
-  kind: 'unlock' | 'want' | 'delivery' | 'cash';
+  kind: 'unlock' | 'want' | 'delivery' | 'cash' | 'max';
+}
+
+export interface EdgeAlertItem {
+  key: string;
+  x: number;
+  y: number;
+  angleDeg: number;
+  emoji: string;
+  kind: 'empty' | 'checkout' | 'cash';
+}
+
+interface FlyingArc {
+  mesh: THREE.Object3D;
+  startPos: THREE.Vector3;
+  endPos: THREE.Vector3;
+  followRig?: CharacterRig;
+  followOffsetY?: number;
+  peakHeight: number;
+  elapsed: number;
+  duration: number;
+  spin: boolean;
+  onComplete?: () => void;
 }
 
 interface CustomerEntity {
@@ -93,11 +126,13 @@ interface CustomerEntity {
   wantProduct: ProductId;
   wantQty: number;
   gotQty: number;
+  grabCooldown: number;
   browseTimer: number;
+  waitTimer: number;
   queuedAt: number;
   targetPos: THREE.Vector3;
   facing: number;
-  carriedMeshes: THREE.Object3D[];
+  hasBag: boolean;
 }
 
 interface WorkerEntity {
@@ -118,7 +153,8 @@ export interface EngineCallbacks {
   onToast: (message: string, tone?: 'success' | 'gold' | 'info' | 'warn') => void;
   onFloatingLabels: (
     labels: { id: string; x: number; y: number; text: string; color: string; opacity: number; scale: number; big?: boolean }[],
-    badges: { key: string; x: number; y: number; html: string; kind: WorldBadge['kind'] }[]
+    badges: { key: string; x: number; y: number; html: string; kind: WorldBadge['kind'] }[],
+    edgeAlerts: EdgeAlertItem[]
   ) => void;
   onLevelUp: (level: number, gems: number) => void;
   onStateChange: () => void;
@@ -166,8 +202,26 @@ export class GameEngine {
   private carriedCount = 0;
   private harvestCooldown = 0;
   private stockCooldown = 0;
+  private trashDumpCooldown = 0;
   private checkoutCooldown = 0;
+  private checkoutScanProgress = 0;
   private cashPickupCooldown = 0;
+  private trashLidOpen = 0;
+
+  // Juice, arcs, spring pop-ins, progressive unlock drain
+  private flyingArcs: FlyingArc[] = [];
+  private padDwellTimers = new Map<ProductId, number>();
+  private padBillTimers = new Map<ProductId, number>();
+  private stationPopTimers = new Map<ProductId, number>();
+  private stackSwayX = 0;
+  private stackSwayZ = 0;
+  private prevPlayerVelX = 0;
+  private prevPlayerVelZ = 0;
+  private guideArrow!: THREE.Group;
+  private camRightVec = new THREE.Vector3();
+  private camFwdVec = new THREE.Vector3();
+  private cameraGlancePos: THREE.Vector3 | null = null;
+  private cameraGlanceTimer = 0;
 
   private produceTimers = new Map<ProductId, number>();
   private customers: CustomerEntity[] = [];
@@ -282,6 +336,11 @@ export class GameEngine {
 
     this.scene.add(this.particles.group);
 
+    // Bouncing 3D golden objective arrow
+    this.guideArrow = createGuideArrowMesh();
+    this.guideArrow.visible = false;
+    this.scene.add(this.guideArrow);
+
     this.createPlayer();
     this.rebuildWorld();
     this.updateCamera(0, true);
@@ -289,24 +348,26 @@ export class GameEngine {
     this.start();
   }
 
-  private computeCameraLayout(): { fov: number; height: number; back: number; lookZBias: number } {
+  private computeCameraLayout(): { fov: number; height: number; back: number; sideOffset: number; lookZBias: number } {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     const aspect = Math.max(0.4, w / h);
     if (aspect < 0.85) {
-      const height = THREE.MathUtils.clamp((16.8 / Math.max(0.46, aspect)) * 0.48, 14.5, 19.5);
+      const height = THREE.MathUtils.clamp((15.8 / Math.max(0.46, aspect)) * 0.48, 14.8, 18.2);
       return {
-        fov: 52,
+        fov: 48,
         height,
-        back: height * 0.87,
-        lookZBias: 0.45,
+        back: height * 0.84,
+        sideOffset: 0.25,
+        lookZBias: 0.2,
       };
     }
     return {
-      fov: 44,
-      height: 16.5,
-      back: 14.8,
-      lookZBias: 0.2,
+      fov: 42,
+      height: 14.5,
+      back: 12.8,
+      sideOffset: 1.15,
+      lookZBias: 0.15,
     };
   }
 
@@ -347,11 +408,15 @@ export class GameEngine {
     this.world = buildMarketWorld(this.save.activeStore, this.save.activeDecor);
     this.scene.add(this.world.root);
 
-    // Clear existing customers & workers for clean store switch
+    // Clear existing customers, workers, & flying arcs for clean store switch
     for (const c of this.customers) this.scene.remove(c.rig.group);
     this.customers = [];
     for (const w of this.workers) this.scene.remove(w.rig.group);
     this.workers = [];
+    this.clearFlyingArcs();
+    this.padDwellTimers.clear();
+    this.padBillTimers.clear();
+    this.stationPopTimers.clear();
     this.particles.clear();
 
     this.produceTimers.clear();
@@ -380,51 +445,53 @@ export class GameEngine {
 
   public syncWorkerEntities(): void {
     const storeData = this.save.stores[this.save.activeStore];
-    const desired: WorkerRole[] = [];
-    for (const role of ['cashier', 'stocker', 'harvester', 'manager'] as WorkerRole[]) {
-      for (let i = 0; i < storeData.workers[role]; i++) {
-        desired.push(role);
-      }
-    }
+    const desiredRoles: WorkerRole[] = ['cashier', 'stocker', 'harvester', 'manager'];
 
-    // Simple rebuild if count changed
-    if (this.workers.length !== desired.length) {
-      for (const w of this.workers) this.scene.remove(w.rig.group);
-      this.workers = [];
-      let cashierIdx = 0;
-      desired.forEach((role, idx) => {
-        const def = WORKERS[role];
-        const rig = createCharacter({
-          shirtColor: '#f8fafc',
-          apronColor: def.color,
-          hatColor: def.hatColor,
-          isVip: role === 'manager',
-          scale: 0.98,
-        });
-        let spawn: THREE.Vector3;
-        if (role === 'cashier') {
-          const offsetX = cashierIdx === 0 ? -0.55 : 0.55;
-          cashierIdx += 1;
-          spawn = new THREE.Vector3(CHECKOUT_POS.x + offsetX, 0, CHECKOUT_POS.z - 1.35);
-        } else {
-          spawn = new THREE.Vector3(0.4 + (idx % 3) * 1.4, 0, 2.8 + Math.floor(idx / 3) * 1.2);
+    // Preserve existing workers when hiring new staff (fixes teleport/drop bug!)
+    for (const role of desiredRoles) {
+      const targetCount = storeData.workers[role];
+      const existingOfRole = this.workers.filter((w) => w.role === role);
+      if (existingOfRole.length > targetCount) {
+        const toRemove = existingOfRole.slice(targetCount);
+        for (const rem of toRemove) {
+          this.scene.remove(rem.rig.group);
+          const idx = this.workers.indexOf(rem);
+          if (idx >= 0) this.workers.splice(idx, 1);
         }
-        resolveWorldCollisions(spawn, NPC_RADIUS, this.colliders.aabbs, this.colliders.circles, WORLD_BOUNDS);
-        rig.group.position.copy(spawn);
-        this.scene.add(rig.group);
-        this.workers.push({
-          id: this.nextEntityId++,
-          role,
-          rig,
-          targetPos: spawn.clone(),
-          carriedProduct: null,
-          carriedCount: 0,
-          actionCooldown: 0,
-          state: 'idle',
-          targetProduct: null,
-          facing: 0,
-        });
-      });
+      } else if (existingOfRole.length < targetCount) {
+        const def = WORKERS[role];
+        for (let i = existingOfRole.length; i < targetCount; i++) {
+          const rig = createCharacter({
+            shirtColor: '#f8fafc',
+            apronColor: def.color,
+            hatColor: def.hatColor,
+            isVip: role === 'manager',
+            scale: 0.98,
+          });
+          let spawn: THREE.Vector3;
+          if (role === 'cashier') {
+            const offsetX = i === 0 ? -0.55 : 0.55;
+            spawn = new THREE.Vector3(CHECKOUT_MAT_POS.x + offsetX, 0, CHECKOUT_MAT_POS.z);
+          } else {
+            spawn = new THREE.Vector3(0.2 + (i % 3) * 1.1, 0, 2.2 + Math.floor(i / 3) * 1.1);
+          }
+          resolveWorldCollisions(spawn, NPC_RADIUS, this.colliders.aabbs, this.colliders.circles, WORLD_BOUNDS);
+          rig.group.position.copy(spawn);
+          this.scene.add(rig.group);
+          this.workers.push({
+            id: this.nextEntityId++,
+            role,
+            rig,
+            targetPos: spawn.clone(),
+            carriedProduct: null,
+            carriedCount: 0,
+            actionCooldown: 0,
+            state: 'idle',
+            targetProduct: null,
+            facing: 0,
+          });
+        }
+      }
     }
   }
 
@@ -531,6 +598,18 @@ export class GameEngine {
     this.carriedCount = 0;
     this.carriedProduct = null;
     this.rebuildCarriedStack(this.playerRig, null, 0);
+    this.clearFlyingArcs();
+    this.padDwellTimers.clear();
+    this.padBillTimers.clear();
+    this.stationPopTimers.clear();
+    this.checkoutScanProgress = 0;
+    this.trashLidOpen = 0;
+    this.stackSwayX = 0;
+    this.stackSwayZ = 0;
+    this.prevPlayerVelX = 0;
+    this.prevPlayerVelZ = 0;
+    this.cameraGlancePos = null;
+    this.cameraGlanceTimer = 0;
     this.playerPos.copy(PLAYER_SPAWN_POS);
     this.playerVel.set(0, 0, 0);
     this.pointerTarget = null;
@@ -748,6 +827,7 @@ export class GameEngine {
     };
     this.save.stores[this.save.activeStore] = {
       unlockedStations: ['tomato'],
+      unlockPaid: { tomato: 0, corn: 0, milk: 0, bread: 0, steak: 0, coffee: 0 },
       shelfCounts: { tomato: 4, corn: 0, milk: 0, bread: 0, steak: 0, coffee: 0 },
       producerCounts: { tomato: 4, corn: 0, milk: 0, bread: 0, steak: 0, coffee: 0 },
       workers: { cashier: 0, stocker: 0, harvester: 0, manager: 0 },
@@ -836,6 +916,73 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(loop);
   }
 
+  private createMiniBillMesh(): THREE.Mesh {
+    const bill = new THREE.Mesh(sharedBillGeo, sharedBillMat);
+    bill.scale.setScalar(0.62);
+    const band = new THREE.Mesh(sharedBandGeo, sharedBandMat);
+    bill.add(band);
+    return bill;
+  }
+
+  private spawnArc(opts: {
+    mesh: THREE.Object3D;
+    startPos: THREE.Vector3;
+    endPos: THREE.Vector3;
+    followRig?: CharacterRig;
+    followOffsetY?: number;
+    peakHeight?: number;
+    duration?: number;
+    spin?: boolean;
+    onComplete?: () => void;
+  }): void {
+    opts.mesh.position.copy(opts.startPos);
+    this.scene.add(opts.mesh);
+    this.flyingArcs.push({
+      mesh: opts.mesh,
+      startPos: opts.startPos.clone(),
+      endPos: opts.endPos.clone(),
+      followRig: opts.followRig,
+      followOffsetY: opts.followOffsetY ?? 1.0,
+      peakHeight: opts.peakHeight ?? 1.35,
+      elapsed: 0,
+      duration: opts.duration ?? 0.22,
+      spin: opts.spin ?? true,
+      onComplete: opts.onComplete,
+    });
+  }
+
+  private updateFlyingArcs(dt: number): void {
+    for (let i = this.flyingArcs.length - 1; i >= 0; i--) {
+      const a = this.flyingArcs[i];
+      a.elapsed += dt;
+      const t = Math.min(1, a.elapsed / Math.max(0.01, a.duration));
+      const targetX = a.followRig ? a.followRig.group.position.x : a.endPos.x;
+      const targetY = a.followRig ? a.followRig.group.position.y + (a.followOffsetY ?? 1.0) : a.endPos.y;
+      const targetZ = a.followRig ? a.followRig.group.position.z : a.endPos.z;
+      const x = a.startPos.x + (targetX - a.startPos.x) * t;
+      const z = a.startPos.z + (targetZ - a.startPos.z) * t;
+      const baseY = a.startPos.y + (targetY - a.startPos.y) * t;
+      const arcY = Math.sin(t * Math.PI) * a.peakHeight;
+      a.mesh.position.set(x, baseY + arcY, z);
+      if (a.spin) {
+        a.mesh.rotation.y += dt * 9.5;
+        a.mesh.rotation.x += dt * 4.5;
+      }
+      if (t >= 1) {
+        this.scene.remove(a.mesh);
+        this.flyingArcs.splice(i, 1);
+        a.onComplete?.();
+      }
+    }
+  }
+
+  private clearFlyingArcs(): void {
+    for (const a of this.flyingArcs) {
+      this.scene.remove(a.mesh);
+    }
+    this.flyingArcs = [];
+  }
+
   private update(dt: number): void {
     this.animTime += dt;
     this.updateFever(dt);
@@ -845,7 +992,9 @@ export class GameEngine {
     this.updateWorkers(dt);
     this.updateCustomers(dt);
     this.updateDelivery(dt);
+    this.updateFlyingArcs(dt);
     this.updateWorldAnimations(dt);
+    this.updateGuideArrow(dt);
     this.particles.update(dt);
     this.updateFloatingLabels(dt);
     this.updateCamera(dt);
@@ -888,34 +1037,53 @@ export class GameEngine {
   }
 
   private updatePlayer(dt: number): void {
-    let mx = this.inputMove.x;
-    let my = this.inputMove.y;
-    const joyMag = Math.hypot(mx, my);
-    if (joyMag < 0.08) {
-      mx = 0;
-      my = 0;
+    // Derive exact horizontal camera basis so dragging always matches screen direction
+    this.camera.getWorldDirection(this.camFwdVec);
+    this.camFwdVec.y = 0;
+    if (this.camFwdVec.lengthSq() < 1e-6) this.camFwdVec.set(0, 0, -1);
+    this.camFwdVec.normalize();
+    this.camRightVec.crossVectors(this.camFwdVec, THREE.Object3D.DEFAULT_UP).normalize();
+
+    let rawScreenX = this.inputMove.x;
+    let rawScreenY = this.inputMove.y;
+    if (Math.hypot(rawScreenX, rawScreenY) < 0.08) {
+      rawScreenX = 0;
+      rawScreenY = 0;
     }
 
     let kx = 0;
-    let kz = 0;
-    if (this.keysPressed.has('w') || this.keysPressed.has('arrowup')) kz -= 1;
-    if (this.keysPressed.has('s') || this.keysPressed.has('arrowdown')) kz += 1;
+    let ky = 0;
+    if (this.keysPressed.has('w') || this.keysPressed.has('arrowup')) ky -= 1;
+    if (this.keysPressed.has('s') || this.keysPressed.has('arrowdown')) ky += 1;
     if (this.keysPressed.has('a') || this.keysPressed.has('arrowleft')) kx -= 1;
     if (this.keysPressed.has('d') || this.keysPressed.has('arrowright')) kx += 1;
-    if (kx !== 0 || kz !== 0) {
-      const klen = Math.hypot(kx, kz);
-      mx = kx / klen;
-      my = kz / klen;
+    if (kx !== 0 || ky !== 0) {
+      const klen = Math.hypot(kx, ky);
+      rawScreenX = kx / klen;
+      rawScreenY = ky / klen;
     }
 
-    const rawMag = Math.hypot(mx, my);
-    let hasInput = rawMag > 0.08;
+    let mx = 0;
+    let my = 0;
+    const screenMag = Math.hypot(rawScreenX, rawScreenY);
+    let hasInput = screenMag > 0.08;
     if (hasInput) {
       this.pointerTarget = null;
       this.tapMarker.visible = false;
-      if (rawMag > 1) {
-        mx /= rawMag;
-        my /= rawMag;
+      const worldDir = screenInputToWorldXZ(
+        rawScreenX,
+        rawScreenY,
+        this.camRightVec.x,
+        this.camRightVec.z,
+        this.camFwdVec.x,
+        this.camFwdVec.z
+      );
+      mx = worldDir.x;
+      my = worldDir.z;
+      const wLen = Math.hypot(mx, my);
+      if (wLen > 1) {
+        mx /= wLen;
+        my /= wLen;
       }
     } else if (this.pointerTarget) {
       const dx = this.pointerTarget.x - this.playerPos.x;
@@ -948,7 +1116,7 @@ export class GameEngine {
     const maxSpeed = getPlayerMoveSpeed(this.save) * (this.feverActive ? 1.18 : 1);
     const desiredVx = mx * maxSpeed;
     const desiredVz = my * maxSpeed;
-    const accelRate = hasInput ? 22 : 16;
+    const accelRate = hasInput ? 24 : 17;
     const lerpT = 1 - Math.exp(-accelRate * dt);
     this.playerVel.x += (desiredVx - this.playerVel.x) * lerpT;
     this.playerVel.z += (desiredVz - this.playerVel.z) * lerpT;
@@ -981,6 +1149,28 @@ export class GameEngine {
     } else if (actualSpeed > 0.4) {
       const targetAngle = Math.atan2(movedX, movedZ);
       this.playerFacing += normalizeAngleDiff(targetAngle, this.playerFacing) * (1 - Math.exp(-14 * dt));
+    }
+
+    // Carry stack sway inertia (weighty playful tilt on acceleration & turns)
+    const dvx = (this.playerVel.x - this.prevPlayerVelX) / Math.max(dt, 1e-3);
+    const dvz = (this.playerVel.z - this.prevPlayerVelZ) / Math.max(dt, 1e-3);
+    this.prevPlayerVelX = this.playerVel.x;
+    this.prevPlayerVelZ = this.playerVel.z;
+    const sinF = Math.sin(this.playerFacing);
+    const cosF = Math.cos(this.playerFacing);
+    const localAccelX = dvx * cosF - dvz * sinF;
+    const localAccelZ = dvx * sinF + dvz * cosF;
+    const targetSwayX = THREE.MathUtils.clamp(-localAccelX * 0.008, -0.22, 0.22);
+    const targetSwayZ = THREE.MathUtils.clamp(-localAccelZ * 0.008, -0.22, 0.22);
+    const swayLerp = 1 - Math.exp(-10 * dt);
+    this.stackSwayX += (targetSwayX - this.stackSwayX) * swayLerp;
+    this.stackSwayZ += (targetSwayZ - this.stackSwayZ) * swayLerp;
+    if (this.carriedCount > 0) {
+      const children = this.playerRig.stackAnchor.children;
+      for (let i = 0; i < children.length; i++) {
+        children[i].position.x = this.stackSwayX * i * 0.14;
+        children[i].position.z = this.stackSwayZ * i * 0.14;
+      }
     }
 
     // Subtle footstep dust puffs when running fast
@@ -1083,55 +1273,107 @@ export class GameEngine {
     }
   }
 
+  private getVisibleLockedStationIds(): ProductId[] {
+    const storeData = this.save.stores[this.save.activeStore];
+    return PRODUCT_ORDER.filter((pid) => !storeData.unlockedStations.includes(pid)).slice(0, 2);
+  }
+
   private updateInteractions(dt: number): void {
     this.harvestCooldown = Math.max(0, this.harvestCooldown - dt);
     this.stockCooldown = Math.max(0, this.stockCooldown - dt);
+    this.trashDumpCooldown = Math.max(0, this.trashDumpCooldown - dt);
     this.checkoutCooldown = Math.max(0, this.checkoutCooldown - dt);
     this.cashPickupCooldown = Math.max(0, this.cashPickupCooldown - dt);
 
     const storeData = this.save.stores[this.save.activeStore];
     const cap = getPlayerCarryCapacity(this.save);
+    const visibleLocked = this.getVisibleLockedStationIds();
 
     for (const layout of STATION_LAYOUTS) {
       const pid = layout.productId;
       const unlocked = storeData.unlockedStations.includes(pid);
+      const stationObj = this.world.stations.get(pid);
 
-      // Unlock pad interaction
+      // Progressive Unlock Pad drain (only next 2 locked stations are active)
       if (!unlocked) {
-        const distPad = this.playerPos.distanceTo(layout.unlockPadPos);
-        const cost = Math.round(PRODUCTS[pid].unlockCost * STORES[this.save.activeStore].priceMultiplier);
-        if (distPad < 1.95 && this.save.cash >= cost) {
-          this.save.cash -= cost;
-          storeData.unlockedStations.push(pid);
-          storeData.producerCounts[pid] = 3;
-          storeData.shelfCounts[pid] = 2;
-          this.refreshColliders();
-          resolveWorldCollisions(
-            this.playerPos,
-            PLAYER_RADIUS + 0.02,
-            this.colliders.aabbs,
-            this.colliders.circles,
-            WORLD_BOUNDS
-          );
-          this.playerRig.group.position.copy(this.playerPos);
-          this.syncStationVisuals();
-          audio.playUnlock();
-          haptics.success();
-          this.particles.confetti(layout.producerPos.clone().add(new THREE.Vector3(0, 1.2, 0)), 22);
-          this.addFloatingLabel(layout.producerPos, `${PRODUCTS[pid].name} UNLOCKED!`, '#facc15', true);
-          this.callbacks.onToast(`Unlocked ${PRODUCTS[pid].name} station!`, 'gold');
-          persistSave(this.save);
-          this.callbacks.onStateChange();
+        if (!visibleLocked.includes(pid)) continue;
+        const totalCost = Math.round(PRODUCTS[pid].unlockCost * STORES[this.save.activeStore].priceMultiplier);
+        const alreadyPaid = storeData.unlockPaid[pid] ?? 0;
+        const remaining = Math.max(0, totalCost - alreadyPaid);
+        const progress = totalCost > 0 ? alreadyPaid / totalCost : 1;
+        stationObj?.updatePad(remaining, progress, this.save.cash >= remaining && remaining > 0);
+
+        const distPad = Math.hypot(
+          this.playerPos.x - layout.unlockPadPos.x,
+          this.playerPos.z - layout.unlockPadPos.z
+        );
+        if (distPad < 1.5 && this.save.cash > 0 && remaining > 0) {
+          const dwell = (this.padDwellTimers.get(pid) ?? 0) + dt;
+          this.padDwellTimers.set(pid, dwell);
+          if (dwell > 0.14) {
+            const drainRate = Math.max(18, Math.ceil(totalCost / 0.85));
+            const pay = Math.min(remaining, Math.floor(this.save.cash), Math.max(1, Math.round(drainRate * dt)));
+            if (pay > 0) {
+              this.save.cash -= pay;
+              storeData.unlockPaid[pid] = alreadyPaid + pay;
+              const billTimer = (this.padBillTimers.get(pid) ?? 0) - dt;
+              if (billTimer <= 0) {
+                this.padBillTimers.set(pid, 0.09);
+                audio.playCoinPickup();
+                this.spawnArc({
+                  mesh: this.createMiniBillMesh(),
+                  startPos: this.playerPos.clone().add(new THREE.Vector3(0, 1.0, 0)),
+                  endPos: layout.unlockPadPos.clone().add(new THREE.Vector3(0, 0.15, 0)),
+                  peakHeight: 1.0,
+                  duration: 0.2,
+                });
+              } else {
+                this.padBillTimers.set(pid, billTimer);
+              }
+              const nextRem = Math.max(0, totalCost - storeData.unlockPaid[pid]);
+              stationObj?.updatePad(
+                nextRem,
+                storeData.unlockPaid[pid] / totalCost,
+                this.save.cash >= nextRem
+              );
+              if (nextRem <= 0) {
+                storeData.unlockedStations.push(pid);
+                storeData.producerCounts[pid] = 3;
+                storeData.shelfCounts[pid] = 2;
+                this.stationPopTimers.set(pid, 0.001);
+                this.refreshColliders();
+                resolveWorldCollisions(
+                  this.playerPos,
+                  PLAYER_RADIUS + 0.04,
+                  this.colliders.aabbs,
+                  this.colliders.circles,
+                  WORLD_BOUNDS
+                );
+                this.playerRig.group.position.copy(this.playerPos);
+                this.syncStationVisuals();
+                this.cameraGlancePos = layout.shelfPos.clone();
+                this.cameraGlanceTimer = 0.65;
+                audio.playUnlock();
+                haptics.success();
+                this.particles.confetti(layout.producerPos.clone().add(new THREE.Vector3(0, 1.2, 0)), 24);
+                this.addFloatingLabel(layout.producerPos, `${PRODUCTS[pid].name} UNLOCKED!`, '#facc15', true);
+                this.callbacks.onToast(`Unlocked ${PRODUCTS[pid].name} station!`, 'gold');
+                persistSave(this.save);
+                this.callbacks.onStateChange();
+              }
+            }
+          }
+        } else {
+          this.padDwellTimers.set(pid, 0);
         }
         continue;
       }
 
-      // Harvest from producer (check against collider edge or front ring)
+      // Harvest from producer with parabolic arc physics
       const producerBox = getProducerCollider(pid, layout.producerPos);
-      const harvestZone = new THREE.Vector3(layout.producerPos.x, 0, layout.producerPos.z + 1.65);
       const nearProducer =
-        distanceToAABB(this.playerPos, producerBox) < 1.25 ||
-        this.playerPos.distanceTo(harvestZone) < 1.85;
+        distanceToAABB(this.playerPos, producerBox) < 1.2 ||
+        this.playerPos.distanceTo(layout.producerMatPos) < 1.6;
       if (
         this.harvestCooldown <= 0 &&
         nearProducer &&
@@ -1147,25 +1389,35 @@ export class GameEngine {
         this.addFever(0.03);
         audio.playHarvest();
         haptics.light();
+        this.spawnArc({
+          mesh: createProductMesh(pid, 0.72),
+          startPos: layout.producerPos.clone().add(new THREE.Vector3(0, 0.78, 0)),
+          endPos: this.playerPos.clone(),
+          followRig: this.playerRig,
+          followOffsetY: 0.78 + Math.min(this.carriedCount - 1, 9) * 0.25,
+          peakHeight: 1.25,
+          duration: 0.21,
+        });
         this.particles.burst(
           layout.producerPos.clone().add(new THREE.Vector3(0, 0.9, 0)),
           PRODUCTS[pid].color,
-          6,
-          3.2
+          4,
+          2.6
         );
         this.rebuildCarriedStack(this.playerRig, this.carriedProduct, this.carriedCount);
         this.syncSingleStationItems(pid);
       }
 
-      // Stock shelf (check against shelf collider edge so player can stock cleanly from any side)
+      // Stock shelf with parabolic arc physics
       const shelfBox = getShelfCollider(pid, layout.shelfPos);
       if (
         this.stockCooldown <= 0 &&
-        distanceToAABB(this.playerPos, shelfBox) < 1.15 &&
+        (distanceToAABB(this.playerPos, shelfBox) < 1.15 || this.playerPos.distanceTo(layout.shelfMatPos) < 1.4) &&
         this.carriedProduct === pid &&
         this.carriedCount > 0 &&
         storeData.shelfCounts[pid] < PRODUCTS[pid].shelfCapacity
       ) {
+        const startHeight = 0.78 + Math.min(this.carriedCount - 1, 9) * 0.25;
         storeData.shelfCounts[pid] += 1;
         this.carriedCount -= 1;
         this.save.stats.totalStocked += 1;
@@ -1174,34 +1426,69 @@ export class GameEngine {
         this.addFever(0.035);
         audio.playStock();
         haptics.light();
+        this.spawnArc({
+          mesh: createProductMesh(pid, 0.74),
+          startPos: this.playerPos.clone().add(new THREE.Vector3(0, startHeight, 0)),
+          endPos: layout.shelfPos.clone().add(new THREE.Vector3(0, 1.08, 0)),
+          peakHeight: 1.15,
+          duration: 0.19,
+        });
         this.particles.burst(
           layout.shelfPos.clone().add(new THREE.Vector3(0, 1.1, 0)),
           PRODUCTS[pid].color,
-          5,
-          2.6
+          4,
+          2.2
         );
         this.rebuildCarriedStack(this.playerRig, this.carriedProduct, this.carriedCount);
         this.syncSingleStationItems(pid);
       }
     }
 
-    // Checkout interaction (player stands behind register ring)
-    const checkoutBox = getCheckoutCollider();
-    const checkoutZone = new THREE.Vector3(CHECKOUT_POS.x, 0, CHECKOUT_POS.z - 1.55);
+    // Trash Bin dumping (prevents soft-lock when holding unwanted items!)
+    const trashBox = getTrashBinCollider();
     if (
-      this.checkoutCooldown <= 0 &&
-      (this.playerPos.distanceTo(checkoutZone) < 2.0 || distanceToAABB(this.playerPos, checkoutBox) < 1.15)
+      this.trashDumpCooldown <= 0 &&
+      this.carriedProduct !== null &&
+      this.carriedCount > 0 &&
+      (this.playerPos.distanceTo(TRASH_MAT_POS) < 1.45 || distanceToAABB(this.playerPos, trashBox) < 1.05)
     ) {
-      if (this.processNextCheckout()) {
-        this.checkoutCooldown = 0.5;
-      }
+      const dumpedPid = this.carriedProduct;
+      const startHeight = 0.78 + Math.min(this.carriedCount - 1, 9) * 0.25;
+      this.carriedCount -= 1;
+      if (this.carriedCount === 0) this.carriedProduct = null;
+      this.trashDumpCooldown = 0.12;
+      this.trashLidOpen = 1.0;
+      audio.playClick();
+      haptics.light();
+      this.spawnArc({
+        mesh: createProductMesh(dumpedPid, 0.68),
+        startPos: this.playerPos.clone().add(new THREE.Vector3(0, startHeight, 0)),
+        endPos: TRASH_BIN_POS.clone().add(new THREE.Vector3(0, 0.92, 0)),
+        peakHeight: 1.25,
+        duration: 0.21,
+      });
+      this.rebuildCarriedStack(this.playerRig, this.carriedProduct, this.carriedCount);
     }
 
-    // Cash pile vacuum pickup
+    // Checkout interaction — STRICTLY behind counter on the cashier mat!
+    const onCashierMat = this.playerPos.distanceTo(CHECKOUT_MAT_POS) < 1.45;
+    if (onCashierMat && this.hasFrontQueuedCustomer()) {
+      this.checkoutScanProgress += dt / 0.34;
+      if (this.checkoutScanProgress >= 1 && this.checkoutCooldown <= 0) {
+        if (this.processNextCheckout()) {
+          this.checkoutScanProgress = 0;
+          this.checkoutCooldown = 0.18;
+        }
+      }
+    } else if (storeData.workers.cashier === 0) {
+      this.checkoutScanProgress = Math.max(0, this.checkoutScanProgress - dt * 2);
+    }
+
+    // Cash pile streaming bill vacuum pickup
     if (
       this.cashPickupCooldown <= 0 &&
       storeData.cashPile > 0 &&
-      this.playerPos.distanceTo(CASH_PILE_POS) < 2.1
+      this.playerPos.distanceTo(CASH_PILE_POS) < 2.0
     ) {
       const pickup = storeData.cashPile;
       storeData.cashPile = 0;
@@ -1210,25 +1497,47 @@ export class GameEngine {
       this.cashPickupCooldown = 0.25;
       audio.playCoinPickup();
       haptics.medium();
+      const billCount = Math.min(8, Math.max(3, Math.ceil(pickup / 15)));
+      for (let i = 0; i < billCount; i++) {
+        this.spawnArc({
+          mesh: this.createMiniBillMesh(),
+          startPos: CASH_PILE_POS.clone().add(
+            new THREE.Vector3((Math.random() - 0.5) * 0.8, 0.2 + i * 0.06, (Math.random() - 0.5) * 0.6)
+          ),
+          endPos: this.playerPos.clone(),
+          followRig: this.playerRig,
+          followOffsetY: 1.0,
+          peakHeight: 1.0 + Math.random() * 0.5,
+          duration: 0.2 + i * 0.03,
+        });
+      }
       this.particles.burst(
         CASH_PILE_POS.clone().add(new THREE.Vector3(0, 0.6, 0)),
         '#facc15',
-        12,
-        4.4,
+        10,
+        3.8,
         'coin'
       );
     }
 
-    // Delivery van dropoff
+    // Delivery van dropoff with flying arc
     if (this.delivery && this.carriedProduct === this.delivery.productId && this.carriedCount > 0) {
       const vanBox = getDeliveryVanCollider();
-      const deliveryZone = new THREE.Vector3(DELIVERY_POS.x + 2.4, 0, DELIVERY_POS.z);
       if (
-        this.playerPos.distanceTo(deliveryZone) < 2.1 ||
-        distanceToAABB(this.playerPos, vanBox) < 1.4
+        this.playerPos.distanceTo(DELIVERY_MAT_POS) < 1.95 ||
+        distanceToAABB(this.playerPos, vanBox) < 1.35
       ) {
         const needed = this.delivery.quantity - this.delivery.delivered;
         const give = Math.min(needed, this.carriedCount);
+        for (let i = 0; i < give; i++) {
+          this.spawnArc({
+            mesh: createProductMesh(this.delivery.productId, 0.7),
+            startPos: this.playerPos.clone().add(new THREE.Vector3(0, 0.9 + i * 0.16, 0)),
+            endPos: DELIVERY_POS.clone().add(new THREE.Vector3(0.4, 1.15, 0)),
+            peakHeight: 1.35,
+            duration: 0.24 + i * 0.03,
+          });
+        }
         this.delivery.delivered += give;
         this.carriedCount -= give;
         if (this.carriedCount === 0) this.carriedProduct = null;
@@ -1258,20 +1567,50 @@ export class GameEngine {
     }
   }
 
+  private hasFrontQueuedCustomer(): boolean {
+    const queuedList = this.customers
+      .filter((c) => c.state === 'queued')
+      .sort((a, b) => a.queuedAt - b.queuedAt);
+    const front = queuedList[0];
+    if (!front) return false;
+    return front.rig.group.position.distanceTo(CHECKOUT_QUEUE_START) < 1.55;
+  }
+
   private processNextCheckout(): boolean {
     const queuedList = this.customers
       .filter((c) => c.state === 'queued')
       .sort((a, b) => a.queuedAt - b.queuedAt);
     const front = queuedList[0];
     if (!front) return false;
-    const frontSpot = new THREE.Vector3(CHECKOUT_QUEUE_START.x, 0, CHECKOUT_QUEUE_START.z - 0.8);
-    if (front.rig.group.position.distanceTo(frontSpot) > 1.5) return false;
+    if (front.rig.group.position.distanceTo(CHECKOUT_QUEUE_START) > 1.55) return false;
 
     const unitPrice = getProductSalePrice(front.wantProduct, this.save, this.feverActive, front.isVip);
     const total = unitPrice * Math.max(1, front.gotQty);
     const storeData = this.save.stores[this.save.activeStore];
     storeData.cashPile += total;
     this.syncCashPileVisuals();
+
+    // Toss mini green cash bills from checkout counter onto the cash pile!
+    const billArcs = Math.min(4, Math.max(2, Math.ceil(total / 25)));
+    for (let i = 0; i < billArcs; i++) {
+      this.spawnArc({
+        mesh: this.createMiniBillMesh(),
+        startPos: CHECKOUT_POS.clone().add(new THREE.Vector3(-0.3, 1.2, 0)),
+        endPos: CASH_PILE_POS.clone().add(
+          new THREE.Vector3((Math.random() - 0.5) * 0.85, 0.25, (Math.random() - 0.5) * 0.55)
+        ),
+        peakHeight: 1.4 + i * 0.15,
+        duration: 0.26 + i * 0.04,
+      });
+    }
+
+    // Swap customer's carried stack into a cute kraft shopping bag!
+    while (front.rig.stackAnchor.children.length > 0) {
+      front.rig.stackAnchor.remove(front.rig.stackAnchor.children[0]);
+    }
+    front.rig.stackAnchor.add(createShoppingBagMesh());
+    front.hasBag = true;
+    front.waitTimer = 0;
 
     this.comboCount += 1;
     this.comboDecayTimer = 4.5;
@@ -1288,10 +1627,10 @@ export class GameEngine {
     audio.playCash(this.comboCount);
     haptics.light();
     this.particles.burst(
-      CHECKOUT_POS.clone().add(new THREE.Vector3(0, 1.5, 0)),
+      CHECKOUT_POS.clone().add(new THREE.Vector3(0, 1.4, 0)),
       front.isVip ? '#facc15' : '#4ade80',
-      front.isVip ? 14 : 8,
-      4.0,
+      front.isVip ? 12 : 7,
+      3.6,
       'coin'
     );
     this.addFloatingLabel(
@@ -1319,14 +1658,14 @@ export class GameEngine {
       if (w.role === 'cashier') {
         const offsetX = cashierIdx === 0 ? -0.55 : 0.55;
         cashierIdx += 1;
-        const spot = new THREE.Vector3(CHECKOUT_POS.x + offsetX, 0, CHECKOUT_POS.z - 1.35);
+        const spot = new THREE.Vector3(CHECKOUT_MAT_POS.x + offsetX, 0, CHECKOUT_MAT_POS.z);
         const movedSpeed = this.moveToward(w, spot, spd, dt);
         if (movedSpeed < 0.2) {
           w.facing += normalizeAngleDiff(0, w.facing) * (1 - Math.exp(-10 * dt));
           w.rig.group.rotation.y = w.facing;
         }
         this.animateCharacter(w.rig, movedSpeed, w.carriedCount > 0, dt);
-        if (pos.distanceTo(spot) < 0.8 && w.actionCooldown <= 0) {
+        if (pos.distanceTo(spot) < 0.9 && w.actionCooldown <= 0) {
           if (this.processNextCheckout()) {
             w.actionCooldown = 0.85 / getWorkerSpeedMultiplier(this.save);
           }
@@ -1334,15 +1673,15 @@ export class GameEngine {
         continue;
       }
 
-      if (w.role === 'manager' && this.customers.some((c) => c.state === 'queued')) {
-        const spot = new THREE.Vector3(CHECKOUT_POS.x + 0.9, 0, CHECKOUT_POS.z - 1.35);
+      if (w.role === 'manager' && w.carriedCount === 0 && this.customers.some((c) => c.state === 'queued')) {
+        const spot = new THREE.Vector3(CHECKOUT_MAT_POS.x + 0.8, 0, CHECKOUT_MAT_POS.z);
         const movedSpeed = this.moveToward(w, spot, spd * 1.15, dt);
         if (movedSpeed < 0.2) {
           w.facing += normalizeAngleDiff(0, w.facing) * (1 - Math.exp(-10 * dt));
           w.rig.group.rotation.y = w.facing;
         }
-        this.animateCharacter(w.rig, movedSpeed, w.carriedCount > 0, dt);
-        if (pos.distanceTo(spot) < 1.1 && w.actionCooldown <= 0) {
+        this.animateCharacter(w.rig, movedSpeed, false, dt);
+        if (pos.distanceTo(spot) < 1.15 && w.actionCooldown <= 0) {
           if (this.processNextCheckout()) {
             w.actionCooldown = 0.7;
           }
@@ -1368,7 +1707,7 @@ export class GameEngine {
           continue;
         }
         const layout = STATION_LAYOUTS.find((l) => l.productId === chosen)!;
-        const target = new THREE.Vector3(layout.producerPos.x, 0, layout.producerPos.z + 1.65);
+        const target = layout.producerMatPos;
         const movedSpeed = this.moveToward(w, target, spd, dt);
         this.animateCharacter(w.rig, movedSpeed, false, dt);
         const producerBox = getProducerCollider(chosen, layout.producerPos);
@@ -1382,6 +1721,15 @@ export class GameEngine {
           w.carriedProduct = chosen;
           w.carriedCount = take;
           w.targetProduct = chosen;
+          this.spawnArc({
+            mesh: createProductMesh(chosen, 0.7),
+            startPos: layout.producerPos.clone().add(new THREE.Vector3(0, 0.8, 0)),
+            endPos: pos.clone(),
+            followRig: w.rig,
+            followOffsetY: 0.9,
+            peakHeight: 1.0,
+            duration: 0.2,
+          });
           this.rebuildCarriedStack(w.rig, w.carriedProduct, w.carriedCount);
           this.syncSingleStationItems(chosen);
           w.actionCooldown = 0.35;
@@ -1389,17 +1737,24 @@ export class GameEngine {
       } else if (w.carriedProduct) {
         const pid = w.carriedProduct;
         const layout = STATION_LAYOUTS.find((l) => l.productId === pid)!;
-        const shelfFront = new THREE.Vector3(layout.shelfPos.x, 0, layout.shelfPos.z + 1.25);
+        const shelfFront = layout.shelfMatPos;
         const movedSpeed = this.moveToward(w, shelfFront, spd, dt);
         this.animateCharacter(w.rig, movedSpeed, true, dt);
         const shelfBox = getShelfCollider(pid, layout.shelfPos);
-        if (distanceToAABB(pos, shelfBox) < 1.15 && w.actionCooldown <= 0) {
+        if ((distanceToAABB(pos, shelfBox) < 1.18 || pos.distanceTo(shelfFront) < 1.15) && w.actionCooldown <= 0) {
           const cap = PRODUCTS[pid].shelfCapacity;
           const room = Math.max(0, cap - storeData.shelfCounts[pid]);
           const put = Math.min(room, w.carriedCount);
           if (put > 0) {
             storeData.shelfCounts[pid] += put;
             w.carriedCount -= put;
+            this.spawnArc({
+              mesh: createProductMesh(pid, 0.7),
+              startPos: pos.clone().add(new THREE.Vector3(0, 1.0, 0)),
+              endPos: layout.shelfPos.clone().add(new THREE.Vector3(0, 1.05, 0)),
+              peakHeight: 1.0,
+              duration: 0.2,
+            });
             this.syncSingleStationItems(pid);
           } else {
             // Shelf is full — return items to producer if room, else wait cleanly
@@ -1553,7 +1908,14 @@ export class GameEngine {
     const layout = STATION_LAYOUTS.find((l) => l.productId === wantProduct)!;
     if (isVip) audio.playVipChime();
 
-    const spreadAngle = ((this.nextEntityId % 5) - 2) * 0.52;
+    const browseSlots: [number, number][] = [
+      [-0.85, 1.22],
+      [0.0, 1.28],
+      [0.85, 1.22],
+      [-1.55, 0.35],
+      [1.55, 0.35],
+    ];
+    const [ox, oz] = browseSlots[this.nextEntityId % browseSlots.length];
     this.customers.push({
       id: this.nextEntityId++,
       rig,
@@ -1562,13 +1924,13 @@ export class GameEngine {
       wantProduct,
       wantQty,
       gotQty: 0,
+      grabCooldown: 0,
       browseTimer: 0,
+      waitTimer: 0,
       queuedAt: 0,
-      targetPos: layout.shelfPos
-        .clone()
-        .add(new THREE.Vector3(Math.sin(spreadAngle) * 1.15, 0, 1.3 + Math.abs(Math.cos(spreadAngle)) * 0.3)),
+      targetPos: layout.shelfPos.clone().add(new THREE.Vector3(ox, 0, oz)),
       facing: Math.PI,
-      carriedMeshes: [],
+      hasBag: false,
     });
   }
 
@@ -1585,11 +1947,18 @@ export class GameEngine {
       const spd = c.isVip ? 4.1 : 3.3;
 
       if (c.state === 'to_shelf') {
+        const layout = STATION_LAYOUTS.find((l) => l.productId === c.wantProduct)!;
+        const shelfBox = getShelfCollider(c.wantProduct, layout.shelfPos);
         const movedSpeed = this.moveToward(c, c.targetPos, spd, dt);
         this.animateCharacter(c.rig, movedSpeed, false, dt);
-        if (c.rig.group.position.distanceTo(c.targetPos) < 0.35) {
+        if (
+          c.rig.group.position.distanceTo(c.targetPos) < 0.6 ||
+          distanceToAABB(c.rig.group.position, shelfBox) < 1.3
+        ) {
           c.state = 'browsing';
-          c.browseTimer = 0.55;
+          c.browseTimer = 0.25;
+          c.grabCooldown = 0;
+          c.waitTimer = 0;
         }
       } else if (c.state === 'browsing') {
         const layout = STATION_LAYOUTS.find((l) => l.productId === c.wantProduct)!;
@@ -1599,38 +1968,71 @@ export class GameEngine {
         );
         c.facing += normalizeAngleDiff(toShelfAngle, c.facing) * (1 - Math.exp(-10 * dt));
         c.rig.group.rotation.y = c.facing;
-        this.animateCharacter(c.rig, 0, false, dt);
+        this.animateCharacter(c.rig, 0, c.gotQty > 0, dt);
+
+        c.grabCooldown = Math.max(0, c.grabCooldown - dt);
         if (storeData.shelfCounts[c.wantProduct] > 0) {
+          c.waitTimer = 0;
           c.browseTimer -= dt;
-          if (c.browseTimer <= 0) {
-            const take = Math.min(c.wantQty - c.gotQty, storeData.shelfCounts[c.wantProduct]);
-            storeData.shelfCounts[c.wantProduct] -= take;
-            c.gotQty += take;
+          if (c.browseTimer <= 0 && c.grabCooldown <= 0) {
+            storeData.shelfCounts[c.wantProduct] -= 1;
+            c.gotQty += 1;
+            c.grabCooldown = 0.22;
             this.syncSingleStationItems(c.wantProduct);
+            this.spawnArc({
+              mesh: createProductMesh(c.wantProduct, 0.66),
+              startPos: layout.shelfPos.clone().add(new THREE.Vector3(0, 1.05, 0)),
+              endPos: c.rig.group.position.clone(),
+              followRig: c.rig,
+              followOffsetY: 0.78 + Math.min(c.gotQty - 1, 5) * 0.24,
+              peakHeight: 1.0,
+              duration: 0.2,
+            });
             this.rebuildCarriedStack(c.rig, c.wantProduct, c.gotQty);
-            if (c.gotQty >= 1) {
+            if (c.gotQty >= c.wantQty) {
               c.state = 'to_queue';
               c.queuedAt = this.animTime;
               this.reassignQueuePositions();
             }
           }
+        } else {
+          c.waitTimer += dt;
+          // If customer already grabbed at least 1 item and shelf runs out, head to checkout
+          if (c.gotQty >= 1 && c.waitTimer > 6) {
+            c.waitTimer = 0;
+            c.state = 'to_queue';
+            c.queuedAt = this.animTime;
+            this.reassignQueuePositions();
+          }
         }
       } else if (c.state === 'to_queue') {
-        const movedSpeed = this.moveToward(c, c.targetPos, spd, dt);
+        const pos = c.rig.group.position;
+        // Route customers coming from shelves cleanly around the LEFT side of the checkout
+        // counter so they never get stuck behind the register on the cashier mat!
+        const behindCounter =
+          pos.z < CHECKOUT_POS.z + 0.6 &&
+          pos.x > CHECKOUT_POS.x - 2.0 &&
+          pos.x < CHECKOUT_POS.x + 2.1;
+        const steerGoal = behindCounter
+          ? new THREE.Vector3(CHECKOUT_POS.x - 2.35, 0, CHECKOUT_QUEUE_START.z)
+          : c.targetPos;
+        const movedSpeed = this.moveToward(c, steerGoal, spd, dt);
         this.animateCharacter(c.rig, movedSpeed, true, dt);
-        if (c.rig.group.position.distanceTo(c.targetPos) < 0.35) {
+        if (!behindCounter && pos.distanceTo(c.targetPos) < 0.45) {
           c.state = 'queued';
+          c.waitTimer = 0;
         }
       } else if (c.state === 'queued') {
         const movedSpeed = this.moveToward(c, c.targetPos, spd, dt);
         if (movedSpeed < 0.2) {
           c.facing += normalizeAngleDiff(Math.PI, c.facing) * (1 - Math.exp(-10 * dt));
           c.rig.group.rotation.y = c.facing;
+          c.waitTimer += dt;
         }
         this.animateCharacter(c.rig, movedSpeed, true, dt);
       } else if (c.state === 'leaving') {
         const movedSpeed = this.moveToward(c, c.targetPos, spd * 1.15, dt);
-        this.animateCharacter(c.rig, movedSpeed, true, dt);
+        this.animateCharacter(c.rig, movedSpeed, c.hasBag, dt);
         if (c.rig.group.position.distanceTo(c.targetPos) < 0.45) {
           this.scene.remove(c.rig.group);
           this.customers.splice(i, 1);
@@ -1644,7 +2046,11 @@ export class GameEngine {
       .filter((c) => c.state === 'to_queue' || c.state === 'queued')
       .sort((a, b) => a.queuedAt - b.queuedAt);
     queued.forEach((c, idx) => {
-      c.targetPos.set(CHECKOUT_QUEUE_START.x, 0, Math.min(WORLD_BOUNDS.maxZ - 0.5, CHECKOUT_QUEUE_START.z + idx * 1.05 - 0.8));
+      c.targetPos.set(
+        CHECKOUT_QUEUE_START.x,
+        0,
+        Math.min(WORLD_BOUNDS.maxZ - 0.5, CHECKOUT_QUEUE_START.z + idx * 1.05)
+      );
     });
   }
 
@@ -1678,19 +2084,108 @@ export class GameEngine {
     }
   }
 
+  private updateGuideArrow(dt: number): void {
+    if (!this.guideArrow) return;
+    const storeData = this.save.stores[this.save.activeStore];
+    let target: THREE.Vector3 | null = null;
+    let baseY = 2.1;
+
+    // Contextual priority mirroring My Mini Mart's golden arrow
+    const queuedWaiting = storeData.workers.cashier === 0 && this.hasFrontQueuedCustomer();
+    if (queuedWaiting) {
+      target = CHECKOUT_MAT_POS;
+      baseY = 1.9;
+    } else if (this.carriedProduct && this.carriedCount > 0) {
+      if (this.delivery && this.delivery.productId === this.carriedProduct) {
+        target = DELIVERY_MAT_POS;
+        baseY = 2.0;
+      } else {
+        const layout = STATION_LAYOUTS.find((l) => l.productId === this.carriedProduct);
+        if (layout && storeData.shelfCounts[this.carriedProduct] < PRODUCTS[this.carriedProduct].shelfCapacity) {
+          target = layout.shelfPos;
+          baseY = 2.65;
+        } else {
+          target = TRASH_BIN_POS;
+          baseY = 2.0;
+        }
+      }
+    } else {
+      const emptyNeedsStock = storeData.unlockedStations.find(
+        (pid) => storeData.shelfCounts[pid] === 0 && storeData.producerCounts[pid] > 0
+      );
+      if (emptyNeedsStock) {
+        const layout = STATION_LAYOUTS.find((l) => l.productId === emptyNeedsStock)!;
+        target = layout.producerPos;
+        baseY = 2.35;
+      } else if (storeData.cashPile >= 30) {
+        target = CASH_PILE_POS;
+        baseY = 1.85;
+      } else {
+        const nextLocked = this.getVisibleLockedStationIds()[0];
+        if (nextLocked) {
+          const totalCost = Math.round(PRODUCTS[nextLocked].unlockCost * STORES[this.save.activeStore].priceMultiplier);
+          const rem = Math.max(0, totalCost - (storeData.unlockPaid[nextLocked] ?? 0));
+          if (this.save.cash >= rem) {
+            target = STATION_LAYOUTS.find((l) => l.productId === nextLocked)!.unlockPadPos;
+            baseY = 1.6;
+          }
+        }
+      }
+    }
+
+    if (!target) {
+      this.guideArrow.visible = false;
+      return;
+    }
+
+    this.guideArrow.visible = true;
+    const bob = Math.sin(this.animTime * 5.2) * 0.24;
+    this.guideArrow.position.set(target.x, baseY + bob, target.z);
+    this.guideArrow.rotation.y += dt * 1.4;
+  }
+
   private updateWorldAnimations(dt: number): void {
-    // Gentle pulse on interactive rings
+    // Gentle pulse on interactive floor mats
     const pulse = 1 + Math.sin(this.animTime * 4) * 0.04;
-    this.world.checkoutRing.scale.setScalar(pulse);
-    this.world.deliveryRing.scale.setScalar(this.delivery ? 1 + Math.sin(this.animTime * 6) * 0.08 : 0.85);
+    this.world.checkoutRing.scale.setScalar(
+      this.hasFrontQueuedCustomer() ? 1 + Math.sin(this.animTime * 7) * 0.07 : pulse
+    );
+    this.world.deliveryRing.scale.setScalar(this.delivery ? 1 + Math.sin(this.animTime * 6) * 0.07 : 0.85);
     this.world.deliveryRing.visible = this.delivery !== null;
+    this.world.trashRing.visible = this.carriedCount > 0;
+
+    // Smooth trash bin lid hinge swing
+    if (this.trashLidOpen > 0) {
+      this.trashLidOpen = Math.max(0, this.trashLidOpen - dt * 2.6);
+    }
+    if (this.world.trashLid) {
+      this.world.trashLid.rotation.x = -this.trashLidOpen * 1.15;
+    }
+
+    // Spring pop-in animation when unlocking new stations
+    for (const [pid, t] of this.stationPopTimers.entries()) {
+      const next = t + dt;
+      const obj = this.world.stations.get(pid);
+      if (obj) {
+        if (next < 0.42) {
+          const p = next / 0.42;
+          const s = p < 0.65 ? (p / 0.65) * 1.12 : 1.12 - ((p - 0.65) / 0.35) * 0.12;
+          obj.producerGroup.scale.setScalar(Math.max(0.05, s));
+          obj.shelfGroup.scale.setScalar(Math.max(0.05, s));
+          this.stationPopTimers.set(pid, next);
+        } else {
+          obj.producerGroup.scale.setScalar(1);
+          obj.shelfGroup.scale.setScalar(1);
+          this.stationPopTimers.delete(pid);
+        }
+      }
+    }
 
     for (const s of this.world.stations.values()) {
       if (s.cow) {
         s.cow.position.y = 0.1 + Math.abs(Math.sin(this.animTime * 2.2)) * 0.04;
         s.cow.rotation.y = 0.35 + Math.sin(this.animTime * 0.9) * 0.12;
       }
-      s.unlockPad.position.y = 0.08 + Math.sin(this.animTime * 3.5) * 0.04;
     }
 
     if (this.world.oceanMesh) {
@@ -1700,15 +2195,22 @@ export class GameEngine {
 
   private syncStationVisuals(): void {
     const storeData = this.save.stores[this.save.activeStore];
+    const visibleLocked = this.getVisibleLockedStationIds();
     for (const [pid, obj] of this.world.stations.entries()) {
       const unlocked = storeData.unlockedStations.includes(pid);
       obj.producerGroup.visible = unlocked;
       obj.shelfGroup.visible = unlocked;
       obj.producerRing.visible = unlocked;
       obj.shelfRing.visible = unlocked;
-      obj.unlockPad.visible = !unlocked;
+      const showPad = !unlocked && visibleLocked.includes(pid);
+      obj.unlockPad.visible = showPad;
       if (unlocked) {
         this.syncSingleStationItems(pid);
+      } else if (showPad) {
+        const totalCost = Math.round(PRODUCTS[pid].unlockCost * STORES[this.save.activeStore].priceMultiplier);
+        const paid = storeData.unlockPaid[pid] ?? 0;
+        const rem = Math.max(0, totalCost - paid);
+        obj.updatePad(rem, totalCost > 0 ? paid / totalCost : 0, this.save.cash >= rem && rem > 0);
       }
     }
   }
@@ -1773,13 +2275,23 @@ export class GameEngine {
 
   private updateCamera(dt: number, snap = false): void {
     const layout = this.computeCameraLayout();
+    let targetX = this.playerPos.x;
+    let targetZ = this.playerPos.z;
+    if (this.cameraGlanceTimer > 0 && this.cameraGlancePos && this.playerVel.lengthSq() < 0.5) {
+      this.cameraGlanceTimer -= dt;
+      targetX = THREE.MathUtils.lerp(targetX, this.cameraGlancePos.x, 0.55);
+      targetZ = THREE.MathUtils.lerp(targetZ, this.cameraGlancePos.z, 0.55);
+    } else if (this.cameraGlanceTimer > 0) {
+      this.cameraGlanceTimer = 0;
+    }
+
     const goalLook = new THREE.Vector3(
-      THREE.MathUtils.clamp(this.playerPos.x, -8.5, 8.5),
-      0.7,
-      THREE.MathUtils.clamp(this.playerPos.z + layout.lookZBias, -7.2, 9.2)
+      THREE.MathUtils.clamp(targetX, -8.8, 8.2),
+      0.65,
+      THREE.MathUtils.clamp(targetZ + layout.lookZBias, -7.8, 9.0)
     );
     const goalCam = new THREE.Vector3(
-      goalLook.x,
+      goalLook.x + layout.sideOffset,
       layout.height,
       goalLook.z + layout.back
     );
@@ -1789,72 +2301,119 @@ export class GameEngine {
     this.camera.lookAt(this.camLookTarget);
   }
 
-  private projectToScreen(pos: THREE.Vector3): { x: number; y: number; visible: boolean } {
+  private projectToScreen(pos: THREE.Vector3): { x: number; y: number; visible: boolean; inFront: boolean } {
     const v = pos.clone().project(this.camera);
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     return {
       x: (v.x * 0.5 + 0.5) * w,
       y: (-v.y * 0.5 + 0.5) * h,
-      visible: v.z >= -1 && v.z <= 1 && Math.abs(v.x) <= 0.94 && Math.abs(v.y) <= 0.90,
+      inFront: v.z >= -1 && v.z <= 1,
+      visible: v.z >= -1 && v.z <= 1 && Math.abs(v.x) <= 0.96 && Math.abs(v.y) <= 0.92,
     };
   }
 
   private updateProjectedUI(): void {
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    const clampX = (x: number, pad = 42) => Math.max(pad, Math.min(w - pad, x));
+    const clampY = (y: number, top = 92, bot = 96) => Math.max(top, Math.min(h - bot, y));
+
     const labels = this.floatingLabels
       .map((l) => {
         const s = this.projectToScreen(l.worldPos);
         const t = 1 - l.life / l.maxLife;
         return {
           id: l.id,
-          x: s.x,
-          y: s.y,
+          x: clampX(s.x, 48),
+          y: clampY(s.y, 84, 96),
           text: l.text,
           color: l.color,
           opacity: Math.min(1, t * 1.5),
           scale: l.big ? 1.12 + (1 - t) * 0.15 : 0.96 + (1 - t) * 0.1,
           big: l.big,
-          visible: s.visible,
+          visible: s.inFront,
         };
       })
       .filter((x) => x.visible);
 
     const badges: { key: string; x: number; y: number; html: string; kind: WorldBadge['kind'] }[] = [];
+    const edgeAlerts: EdgeAlertItem[] = [];
     const storeData = this.save.stores[this.save.activeStore];
+    const cap = getPlayerCarryCapacity(this.save);
 
-    // Unlock pad price badges
-    for (const layout of STATION_LAYOUTS) {
-      if (!storeData.unlockedStations.includes(layout.productId)) {
-        const cost = Math.round(PRODUCTS[layout.productId].unlockCost * STORES[this.save.activeStore].priceMultiplier);
-        const canAfford = this.save.cash >= cost;
-        const s = this.projectToScreen(layout.unlockPadPos.clone().add(new THREE.Vector3(0, 0.85, 0)));
+    const pushEdgeAlert = (key: string, worldPos: THREE.Vector3, emoji: string, kind: EdgeAlertItem['kind']) => {
+      const s = this.projectToScreen(worldPos);
+      if (s.visible && s.x >= 44 && s.x <= w - 44 && s.y >= 112 && s.y <= h - 108) return;
+      const dx = s.x - w / 2;
+      const dy = s.y - h / 2;
+      const ex = clampX(s.inFront ? s.x : w - s.x, 38);
+      const ey = clampY(s.inFront ? s.y : h - s.y, 126, 118);
+      const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+      edgeAlerts.push({ key, x: ex, y: ey, angleDeg, emoji, kind });
+    };
+
+    // Player MAX badge right above carried stack when full!
+    if (this.carriedCount >= cap && this.carriedProduct) {
+      const topY = 0.85 + Math.min(this.carriedCount, 10) * 0.25 + 0.5;
+      const s = this.projectToScreen(this.playerPos.clone().add(new THREE.Vector3(0, topY, 0)));
+      if (s.inFront) {
+        badges.push({
+          key: 'player_max',
+          x: clampX(s.x, 38),
+          y: clampY(s.y, 88, 96),
+          html: `<span class="badge-max">MAX</span>`,
+          kind: 'max',
+        });
+      }
+    }
+
+    // Customer wanted item bubbles with got/want progress & impatient emote
+    const waitingProducts = new Set<ProductId>();
+    for (const c of this.customers) {
+      if (c.state === 'to_shelf' || c.state === 'browsing') {
+        const s = this.projectToScreen(c.rig.group.position.clone().add(new THREE.Vector3(0, 2.38, 0)));
+        const impatient = c.waitTimer > 14;
+        if (storeData.shelfCounts[c.wantProduct] === 0) {
+          waitingProducts.add(c.wantProduct);
+        }
+        if (s.visible) {
+          const def = PRODUCTS[c.wantProduct];
+          const label = impatient ? `😤 ${def.emoji}` : `${def.emoji} ${c.gotQty}/${c.wantQty}`;
+          badges.push({
+            key: `cust_${c.id}`,
+            x: clampX(s.x, 42),
+            y: clampY(s.y, 92, 102),
+            html: `<span class="badge-want ${c.isVip ? 'vip' : ''} ${impatient ? 'impatient' : ''}">${label}</span>`,
+            kind: 'want',
+          });
+        }
+      } else if (c.state === 'queued' && storeData.workers.cashier === 0) {
+        const s = this.projectToScreen(c.rig.group.position.clone().add(new THREE.Vector3(0, 2.38, 0)));
+        const impatient = c.waitTimer > 12;
         if (s.visible) {
           badges.push({
-            key: `unlock_${layout.productId}`,
-            x: s.x,
-            y: s.y,
-            html: `<span class="badge-unlock ${canAfford ? 'affordable' : ''}">${PRODUCTS[layout.productId].emoji} ${formatMoney(cost)}</span>`,
-            kind: 'unlock',
+            key: `cust_q_${c.id}`,
+            x: clampX(s.x, 40),
+            y: clampY(s.y, 92, 102),
+            html: `<span class="badge-want ${impatient ? 'impatient' : ''}">${impatient ? '😤' : '💵'}</span>`,
+            kind: 'want',
           });
         }
       }
     }
 
-    // Customer wanted item bubble
-    for (const c of this.customers) {
-      if (c.state === 'to_shelf' || c.state === 'browsing') {
-        const s = this.projectToScreen(c.rig.group.position.clone().add(new THREE.Vector3(0, 2.35, 0)));
-        if (s.visible) {
-          const def = PRODUCTS[c.wantProduct];
-          badges.push({
-            key: `cust_${c.id}`,
-            x: s.x,
-            y: s.y,
-            html: `<span class="badge-want ${c.isVip ? 'vip' : ''}">${def.emoji}</span>`,
-            kind: 'want',
-          });
-        }
+    // Off-screen edge alerts for empty shelves with waiting customers
+    for (const pid of waitingProducts) {
+      const layout = STATION_LAYOUTS.find((l) => l.productId === pid);
+      if (layout) {
+        pushEdgeAlert(`empty_${pid}`, layout.shelfPos.clone().add(new THREE.Vector3(0, 1.4, 0)), PRODUCTS[pid].emoji, 'empty');
       }
+    }
+
+    // Off-screen edge alert for queued customer when no cashier is hired
+    if (storeData.workers.cashier === 0 && this.hasFrontQueuedCustomer()) {
+      pushEdgeAlert('checkout_wait', CHECKOUT_POS.clone().add(new THREE.Vector3(0, 1.4, 0)), '💵', 'checkout');
     }
 
     // Cash pile badge
@@ -1863,8 +2422,8 @@ export class GameEngine {
       if (s.visible) {
         badges.push({
           key: 'cash_pile',
-          x: s.x,
-          y: s.y,
+          x: clampX(s.x, 44),
+          y: clampY(s.y, 92, 104),
           html: `<span class="badge-cash">${formatMoney(storeData.cashPile)}</span>`,
           kind: 'cash',
         });
@@ -1878,15 +2437,15 @@ export class GameEngine {
         const def = PRODUCTS[this.delivery.productId];
         badges.push({
           key: 'delivery',
-          x: s.x,
-          y: s.y,
+          x: clampX(s.x, 54),
+          y: clampY(s.y, 96, 106),
           html: `<span class="badge-delivery">🚚 ${def.emoji} ${this.delivery.delivered}/${this.delivery.quantity}</span>`,
           kind: 'delivery',
         });
       }
     }
 
-    this.callbacks.onFloatingLabels(labels, badges);
+    this.callbacks.onFloatingLabels(labels, badges, edgeAlerts);
   }
 
   private emitHud(): void {

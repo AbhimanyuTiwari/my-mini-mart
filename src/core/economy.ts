@@ -23,6 +23,14 @@ import {
 export function createEmptyStoreProgress(): StoreProgress {
   return {
     unlockedStations: ['tomato'],
+    unlockPaid: {
+      tomato: 0,
+      corn: 0,
+      milk: 0,
+      bread: 0,
+      steak: 0,
+      coffee: 0,
+    },
     shelfCounts: {
       tomato: 4,
       corn: 0,
