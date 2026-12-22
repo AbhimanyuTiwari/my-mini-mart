@@ -16,6 +16,7 @@ import {
   DELIVERY_MAT_POS,
   getWorldColliders,
   STATION_LAYOUTS,
+  TRASH_BIN_POS,
   TRASH_MAT_POS,
   WORLD_BOUNDS,
 } from '../src/game/worldBuilder';
@@ -177,6 +178,36 @@ describe('Physics & Collision', () => {
     for (const l of STATION_LAYOUTS) {
       expect(progress.unlockPaid[l.productId]).toBe(0);
     }
+  });
+
+  it('keeps all 6 producers, shelves, unlock pads, and the corner trash bin inside the store walls', () => {
+    const { aabbs } = getWorldColliders(STATION_LAYOUTS.map((l) => l.productId));
+    const innerMinX = -7.2;
+    const innerMaxX = 8.4;
+    const innerMinZ = -9.15;
+    const innerMaxZ = 7.0;
+
+    for (const l of STATION_LAYOUTS) {
+      for (const id of [`producer_${l.productId}`, `shelf_${l.productId}`]) {
+        const box = aabbs.find((a) => a.id === id)!;
+        expect(box.minX, `${id} left of wall`).toBeGreaterThanOrEqual(innerMinX);
+        expect(box.maxX, `${id} right of wall`).toBeLessThanOrEqual(innerMaxX);
+        expect(box.minZ, `${id} behind back wall`).toBeGreaterThanOrEqual(innerMinZ);
+        expect(box.maxZ, `${id} past front wall`).toBeLessThanOrEqual(innerMaxZ);
+      }
+      expect(l.unlockPadPos.x).toBeGreaterThan(innerMinX);
+      expect(l.unlockPadPos.x).toBeLessThan(innerMaxX);
+      expect(l.unlockPadPos.z).toBeGreaterThan(innerMinZ);
+      expect(l.unlockPadPos.z).toBeLessThan(innerMaxZ);
+    }
+
+    const bin = aabbs.find((a) => a.id === 'trash_bin')!;
+    expect(bin.minX).toBeGreaterThanOrEqual(innerMinX);
+    expect(bin.maxX).toBeLessThanOrEqual(innerMaxX);
+    expect(bin.minZ).toBeGreaterThanOrEqual(innerMinZ);
+    expect(bin.maxZ).toBeLessThanOrEqual(innerMaxZ);
+    expect(TRASH_BIN_POS.x).toBeGreaterThan(7.0);
+    expect(TRASH_BIN_POS.z).toBeGreaterThan(6.0);
   });
 });
 
