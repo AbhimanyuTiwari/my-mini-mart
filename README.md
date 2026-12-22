@@ -2,6 +2,21 @@
 
 A vibrant, sunlit **Warm Toy-Box 3D** supermarket tycoon game built with **Three.js + TypeScript + Vite** and packaged with **Capacitor Android** for Google Play Store (`com.yoursmallapp.freshcartmart`).
 
+<p align="center">
+  <img src="playstore/feature-graphic-1024x500.png" alt="FreshCart Mart Feature Graphic" width="100%" />
+</p>
+
+## Screenshots & APK Download
+- **Android Debug APK:** [Download `FreshCartMart-v1.0.0-debug.apk`](releases/FreshCartMart-v1.0.0-debug.apk) (8.9 MB)
+
+### Live 3D Gameplay
+![FreshCart Mart Live 3D Gameplay](playstore/screenshot-gameplay.png)
+
+### App Icon & Splash Screen
+| App Icon (512×512) | Splash Screen (Portrait) |
+| :---: | :---: |
+| <img src="playstore/icon-512.png" alt="FreshCart Mart App Icon" width="220" /> | <img src="playstore/splash-portrait.png" alt="FreshCart Mart Splash Screen" width="220" /> |
+
 ## Features
 - **Top-notch 3D Toy-Box Graphics:** Procedural ceramic tiles, wood planks, scalloped striped awnings, furrowed garden soil, lush trees/palms, shimmering beachside ocean, spotted dairy cow, glowing bakery oven, espresso cafe bar, butcher grill, soft PCF shadows, ACES filmic tone mapping, and bouncy squash-and-stretch character animations.
 - **Deep Addictive Gameplay:**
