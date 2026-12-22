@@ -21,20 +21,27 @@ import {
 import { audio } from '../core/audio';
 import {
   addXp,
+  canDepositMachineInput,
+  consumeRecipeIngredients,
+  createEmptyStoreProgress,
+  depositMachineInput,
   formatMoney,
   getHarvestSpeedMultiplier,
+  getMachineInputCount,
   getPlayerCarryCapacity,
   getPlayerMoveSpeed,
   getPrestigeStarsAvailable,
   getProductSalePrice,
   getReadyAchievements,
   getReadyQuests,
+  getRecipeHintText,
   getTodayDateString,
   getUpgradeCost,
   getUpgradeDef,
   getWorkerCost,
   getWorkerSpeedMultiplier,
   getXpForLevel,
+  hasRecipeIngredients,
   isDailyRewardReady,
 } from '../core/economy';
 import { haptics } from '../core/haptics';
@@ -96,7 +103,7 @@ interface WorldBadge {
   key: string;
   worldPos: THREE.Vector3;
   html: string;
-  kind: 'unlock' | 'want' | 'delivery' | 'cash' | 'max';
+  kind: 'unlock' | 'want' | 'delivery' | 'cash' | 'max' | 'machine';
 }
 
 export interface EdgeAlertItem {
@@ -152,6 +159,7 @@ interface WorkerEntity {
   actionCooldown: number;
   state: 'idle' | 'to_producer' | 'to_shelf' | 'to_checkout';
   targetProduct: ProductId | null;
+  targetCraftStation: ProductId | null;
   facing: number;
   path: Vec2[];
   pathGoalX: number;
@@ -213,6 +221,7 @@ export class GameEngine {
   private carriedCount = 0;
   private harvestCooldown = 0;
   private stockCooldown = 0;
+  private machineFeedCooldown = 0;
   private trashDumpCooldown = 0;
   private checkoutCooldown = 0;
   private checkoutScanProgress = 0;
@@ -518,6 +527,7 @@ export class GameEngine {
             actionCooldown: 0,
             state: 'idle',
             targetProduct: null,
+            targetCraftStation: null,
             facing: 0,
             path: [],
             pathGoalX: NaN,
@@ -859,14 +869,7 @@ export class GameEngine {
       goldenTools: 0,
       workerSpeed: 0,
     };
-    this.save.stores[this.save.activeStore] = {
-      unlockedStations: ['tomato'],
-      unlockPaid: { tomato: 0, corn: 0, milk: 0, bread: 0, steak: 0, coffee: 0 },
-      shelfCounts: { tomato: 4, corn: 0, milk: 0, bread: 0, steak: 0, coffee: 0 },
-      producerCounts: { tomato: 4, corn: 0, milk: 0, bread: 0, steak: 0, coffee: 0 },
-      workers: { cashier: 0, stocker: 0, harvester: 0, manager: 0 },
-      cashPile: 0,
-    };
+    this.save.stores[this.save.activeStore] = createEmptyStoreProgress();
     this.resetRunState();
     this.rebuildWorld();
     this.updateCamera(0, true);
@@ -1293,11 +1296,38 @@ export class GameEngine {
     const harvestMult = getHarvestSpeedMultiplier(this.save) * harvesterBonus * (this.feverActive ? 1.45 : 1);
 
     for (const pid of storeData.unlockedStations) {
+      const def = PRODUCTS[pid];
       const maxReady = 6;
-      if (storeData.producerCounts[pid] >= maxReady) continue;
+      if (storeData.producerCounts[pid] >= maxReady) {
+        this.produceTimers.set(pid, 0);
+        continue;
+      }
+
+      const isCrafted = !!def.recipe && def.recipe.length > 0;
+      if (isCrafted && !hasRecipeIngredients(storeData, pid)) {
+        this.produceTimers.set(pid, 0);
+        continue;
+      }
+
       const t = (this.produceTimers.get(pid) ?? 0) + dt * harvestMult;
-      const req = PRODUCTS[pid].produceTime;
+      const req = def.produceTime;
       if (t >= req) {
+        if (isCrafted) {
+          if (!consumeRecipeIngredients(storeData, pid)) {
+            this.produceTimers.set(pid, 0);
+            continue;
+          }
+          const layout = STATION_LAYOUTS.find((l) => l.productId === pid);
+          if (layout) {
+            this.particles.burst(
+              layout.producerPos.clone().add(new THREE.Vector3(0, 1.35, 0)),
+              def.color,
+              6,
+              2.6
+            );
+            this.addFloatingLabel(layout.producerPos, `+1 ${def.emoji}`, '#fef08a');
+          }
+        }
         this.produceTimers.set(pid, t - req);
         storeData.producerCounts[pid] += 1;
         this.syncSingleStationItems(pid);
@@ -1315,6 +1345,7 @@ export class GameEngine {
   private updateInteractions(dt: number): void {
     this.harvestCooldown = Math.max(0, this.harvestCooldown - dt);
     this.stockCooldown = Math.max(0, this.stockCooldown - dt);
+    this.machineFeedCooldown = Math.max(0, this.machineFeedCooldown - dt);
     this.trashDumpCooldown = Math.max(0, this.trashDumpCooldown - dt);
     this.checkoutCooldown = Math.max(0, this.checkoutCooldown - dt);
     this.cashPickupCooldown = Math.max(0, this.cashPickupCooldown - dt);
@@ -1371,9 +1402,12 @@ export class GameEngine {
                 this.save.cash >= nextRem
               );
               if (nextRem <= 0) {
+                const def = PRODUCTS[pid];
+                const isCrafted = !!def.recipe && def.recipe.length > 0;
+                const hint = getRecipeHintText(pid);
                 storeData.unlockedStations.push(pid);
-                storeData.producerCounts[pid] = 3;
-                storeData.shelfCounts[pid] = 2;
+                storeData.producerCounts[pid] = isCrafted ? 1 : 2;
+                storeData.shelfCounts[pid] = 1;
                 this.stationPopTimers.set(pid, 0.001);
                 this.refreshColliders();
                 resolveWorldCollisions(
@@ -1390,8 +1424,11 @@ export class GameEngine {
                 audio.playUnlock();
                 haptics.success();
                 this.particles.confetti(layout.producerPos.clone().add(new THREE.Vector3(0, 1.2, 0)), 24);
-                this.addFloatingLabel(layout.producerPos, `${PRODUCTS[pid].name} UNLOCKED!`, '#facc15', true);
-                this.callbacks.onToast(`Unlocked ${PRODUCTS[pid].name} station!`, 'gold');
+                this.addFloatingLabel(layout.producerPos, `${def.name} UNLOCKED!`, '#facc15', true);
+                this.callbacks.onToast(
+                  hint ? `Unlocked ${def.name}! (${hint})` : `Unlocked ${def.name} station!`,
+                  'gold'
+                );
                 persistSave(this.save);
                 this.callbacks.onStateChange();
               }
@@ -1408,6 +1445,44 @@ export class GameEngine {
       const nearProducer =
         distanceToAABB(this.playerPos, producerBox) < 1.2 ||
         this.playerPos.distanceTo(layout.producerMatPos) < 1.6;
+
+      // Feed crafting ingredients into unlocked machines when carrying a needed input
+      const def = PRODUCTS[pid];
+      if (
+        this.machineFeedCooldown <= 0 &&
+        nearProducer &&
+        def.recipe &&
+        def.recipe.length > 0 &&
+        this.carriedProduct !== null &&
+        this.carriedCount > 0 &&
+        canDepositMachineInput(storeData, pid, this.carriedProduct)
+      ) {
+        const fedPid = this.carriedProduct;
+        const startHeight = 0.78 + Math.min(this.carriedCount - 1, 9) * 0.25;
+        if (depositMachineInput(storeData, pid, fedPid)) {
+          this.carriedCount -= 1;
+          if (this.carriedCount === 0) this.carriedProduct = null;
+          this.machineFeedCooldown = 0.13;
+          this.addFever(0.03);
+          audio.playStock();
+          haptics.light();
+          this.spawnArc({
+            mesh: createProductMesh(fedPid, 0.7),
+            startPos: this.playerPos.clone().add(new THREE.Vector3(0, startHeight, 0)),
+            endPos: layout.producerPos.clone().add(new THREE.Vector3(-0.3, 1.15, 0.1)),
+            peakHeight: 1.25,
+            duration: 0.2,
+          });
+          this.particles.burst(
+            layout.producerPos.clone().add(new THREE.Vector3(-0.3, 1.15, 0.1)),
+            PRODUCTS[fedPid].color,
+            4,
+            2.2
+          );
+          this.rebuildCarriedStack(this.playerRig, this.carriedProduct, this.carriedCount);
+        }
+      }
+
       if (
         this.harvestCooldown <= 0 &&
         nearProducer &&
@@ -1723,20 +1798,48 @@ export class GameEngine {
         continue;
       }
 
-      // Harvester, Stocker, or idle Manager smart loop
+      // Harvester, Stocker, or idle Manager smart loop (supports crafting feeds!)
       if (w.carriedCount === 0) {
-        // Find shelf that needs stocking most
         let chosen: ProductId | null = null;
+        let craftTarget: ProductId | null = null;
         let lowestRatio = 1.0;
-        for (const pid of storeData.unlockedStations) {
-          const cap = PRODUCTS[pid].shelfCapacity;
-          const ratio = storeData.shelfCounts[pid] / cap;
-          if (storeData.producerCounts[pid] > 0 && ratio < lowestRatio) {
-            lowestRatio = ratio;
-            chosen = pid;
+
+        // First prioritize feeding any unlocked crafting machine whose shelf is low
+        for (const mPid of storeData.unlockedStations) {
+          const recipe = PRODUCTS[mPid].recipe;
+          if (!recipe || recipe.length === 0) continue;
+          const shelfRatio = storeData.shelfCounts[mPid] / PRODUCTS[mPid].shelfCapacity;
+          if (shelfRatio >= 0.75 || storeData.producerCounts[mPid] >= 4) continue;
+          for (const req of recipe) {
+            if (
+              canDepositMachineInput(storeData, mPid, req.productId) &&
+              storeData.unlockedStations.includes(req.productId) &&
+              storeData.producerCounts[req.productId] > 0 &&
+              storeData.shelfCounts[req.productId] > 0
+            ) {
+              chosen = req.productId;
+              craftTarget = mPid;
+              lowestRatio = shelfRatio;
+              break;
+            }
+          }
+          if (chosen && craftTarget) break;
+        }
+
+        // Otherwise pick the shelf that needs stocking most
+        if (!chosen) {
+          for (const pid of storeData.unlockedStations) {
+            const cap = PRODUCTS[pid].shelfCapacity;
+            const ratio = storeData.shelfCounts[pid] / cap;
+            if (storeData.producerCounts[pid] > 0 && ratio < lowestRatio) {
+              lowestRatio = ratio;
+              chosen = pid;
+            }
           }
         }
+
         if (!chosen) {
+          w.targetCraftStation = null;
           this.animateCharacter(w.rig, 0, false, dt);
           continue;
         }
@@ -1755,6 +1858,7 @@ export class GameEngine {
           w.carriedProduct = chosen;
           w.carriedCount = take;
           w.targetProduct = chosen;
+          w.targetCraftStation = craftTarget;
           this.spawnArc({
             mesh: createProductMesh(chosen, 0.7),
             startPos: layout.producerPos.clone().add(new THREE.Vector3(0, 0.8, 0)),
@@ -1770,6 +1874,42 @@ export class GameEngine {
         }
       } else if (w.carriedProduct) {
         const pid = w.carriedProduct;
+
+        // If carrying an ingredient destined for a crafting machine, deliver it there first
+        if (w.targetCraftStation) {
+          const mPid = w.targetCraftStation;
+          if (!canDepositMachineInput(storeData, mPid, pid)) {
+            w.targetCraftStation = null;
+          } else {
+            const mLayout = STATION_LAYOUTS.find((l) => l.productId === mPid)!;
+            const movedSpeed = this.moveToward(w, mLayout.producerMatPos, spd, dt);
+            this.animateCharacter(w.rig, movedSpeed, true, dt);
+            const mBox = getProducerCollider(mPid, mLayout.producerPos);
+            if (
+              (distanceToAABB(pos, mBox) < 1.25 || pos.distanceTo(mLayout.producerMatPos) < 1.2) &&
+              w.actionCooldown <= 0
+            ) {
+              while (w.carriedCount > 0 && depositMachineInput(storeData, mPid, pid)) {
+                w.carriedCount -= 1;
+                this.spawnArc({
+                  mesh: createProductMesh(pid, 0.68),
+                  startPos: pos.clone().add(new THREE.Vector3(0, 1.0, 0)),
+                  endPos: mLayout.producerPos.clone().add(new THREE.Vector3(-0.3, 1.15, 0.1)),
+                  peakHeight: 1.0,
+                  duration: 0.2,
+                });
+              }
+              w.targetCraftStation = null;
+              if (w.carriedCount === 0) {
+                w.carriedProduct = null;
+              }
+              this.rebuildCarriedStack(w.rig, w.carriedProduct, w.carriedCount);
+              w.actionCooldown = 0.35;
+            }
+            continue;
+          }
+        }
+
         const layout = STATION_LAYOUTS.find((l) => l.productId === pid)!;
         const shelfFront = layout.shelfMatPos;
         const movedSpeed = this.moveToward(w, shelfFront, spd, dt);
@@ -1975,7 +2115,7 @@ export class GameEngine {
       [0.0, 1.28],
       [0.85, 1.22],
       [-1.55, 0.35],
-      [1.55, 0.35],
+      [0.45, 1.34],
     ];
     const [ox, oz] = browseSlots[this.nextEntityId % browseSlots.length];
     const safeTarget = sanitizeTargetPoint(
@@ -2148,13 +2288,29 @@ export class GameEngine {
     }
   }
 
+  private resolveGuideSource(pid: ProductId, depth = 0): ProductId | null {
+    if (depth > 3) return null;
+    const storeData = this.save.stores[this.save.activeStore];
+    if (!storeData.unlockedStations.includes(pid)) return null;
+    if (storeData.producerCounts[pid] > 0) return pid;
+    const recipe = PRODUCTS[pid].recipe;
+    if (!recipe || recipe.length === 0) return null;
+    for (const req of recipe) {
+      if (getMachineInputCount(storeData, pid, req.productId) < req.qty) {
+        const sub = this.resolveGuideSource(req.productId, depth + 1);
+        if (sub) return sub;
+      }
+    }
+    return null;
+  }
+
   private updateGuideArrow(dt: number): void {
     if (!this.guideArrow) return;
     const storeData = this.save.stores[this.save.activeStore];
     let target: THREE.Vector3 | null = null;
     let baseY = 2.1;
 
-    // Contextual priority mirroring My Mini Mart's golden arrow
+    // Contextual priority mirroring My Mini Mart's golden arrow + crafting chains
     const queuedWaiting = storeData.workers.cashier === 0 && this.hasFrontQueuedCustomer();
     if (queuedWaiting) {
       target = CHECKOUT_MAT_POS;
@@ -2164,21 +2320,47 @@ export class GameEngine {
         target = DELIVERY_MAT_POS;
         baseY = 2.0;
       } else {
-        const layout = STATION_LAYOUTS.find((l) => l.productId === this.carriedProduct);
-        if (layout && storeData.shelfCounts[this.carriedProduct] < PRODUCTS[this.carriedProduct].shelfCapacity) {
-          target = layout.shelfPos;
-          baseY = 2.65;
+        const rawEmptyUrgent =
+          storeData.shelfCounts[this.carriedProduct] === 0 &&
+          this.customers.some((c) => c.wantProduct === this.carriedProduct && c.state !== 'leaving');
+        const craftDest = !rawEmptyUrgent
+          ? storeData.unlockedStations.find(
+              (mPid) =>
+                !!PRODUCTS[mPid].recipe &&
+                storeData.shelfCounts[mPid] < PRODUCTS[mPid].shelfCapacity &&
+                canDepositMachineInput(storeData, mPid, this.carriedProduct!)
+            )
+          : undefined;
+        if (craftDest) {
+          const layout = STATION_LAYOUTS.find((l) => l.productId === craftDest);
+          if (layout) {
+            target = layout.producerPos;
+            baseY = 2.6;
+          }
         } else {
-          target = TRASH_BIN_POS;
-          baseY = 2.0;
+          const layout = STATION_LAYOUTS.find((l) => l.productId === this.carriedProduct);
+          if (layout && storeData.shelfCounts[this.carriedProduct] < PRODUCTS[this.carriedProduct].shelfCapacity) {
+            target = layout.shelfPos;
+            baseY = 2.65;
+          } else {
+            target = TRASH_BIN_POS;
+            baseY = 2.0;
+          }
         }
       }
     } else {
-      const emptyNeedsStock = storeData.unlockedStations.find(
-        (pid) => storeData.shelfCounts[pid] === 0 && storeData.producerCounts[pid] > 0
-      );
-      if (emptyNeedsStock) {
-        const layout = STATION_LAYOUTS.find((l) => l.productId === emptyNeedsStock)!;
+      let sourcePid: ProductId | null = null;
+      for (const pid of storeData.unlockedStations) {
+        if (storeData.shelfCounts[pid] === 0) {
+          const found = this.resolveGuideSource(pid, 0);
+          if (found) {
+            sourcePid = found;
+            break;
+          }
+        }
+      }
+      if (sourcePid) {
+        const layout = STATION_LAYOUTS.find((l) => l.productId === sourcePid)!;
         target = layout.producerPos;
         baseY = 2.35;
       } else if (storeData.cashPile >= 30) {
@@ -2245,10 +2427,24 @@ export class GameEngine {
       }
     }
 
-    for (const s of this.world.stations.values()) {
+    const storeData = this.save.stores[this.save.activeStore];
+    for (const [pid, s] of this.world.stations.entries()) {
       if (s.cow) {
         s.cow.position.y = 0.1 + Math.abs(Math.sin(this.animTime * 2.2)) * 0.04;
         s.cow.rotation.y = 0.35 + Math.sin(this.animTime * 0.9) * 0.12;
+      }
+      if (!this.stationPopTimers.has(pid) && storeData.unlockedStations.includes(pid)) {
+        const def = PRODUCTS[pid];
+        const cooking =
+          !!def.recipe &&
+          storeData.producerCounts[pid] < 6 &&
+          hasRecipeIngredients(storeData, pid) &&
+          (this.produceTimers.get(pid) ?? 0) > 0;
+        if (cooking) {
+          s.producerGroup.scale.set(1, 1 + Math.sin(this.animTime * 11) * 0.035, 1);
+        } else if (s.producerGroup.scale.y !== 1) {
+          s.producerGroup.scale.setScalar(1);
+        }
       }
     }
 
@@ -2492,6 +2688,38 @@ export class GameEngine {
           kind: 'cash',
         });
       }
+    }
+
+    // Crafting machine recipe / live progress badges
+    for (const pid of storeData.unlockedStations) {
+      const def = PRODUCTS[pid];
+      if (!def.recipe || def.recipe.length === 0) continue;
+      const layout = STATION_LAYOUTS.find((l) => l.productId === pid);
+      if (!layout) continue;
+      const s = this.projectToScreen(layout.producerPos.clone().add(new THREE.Vector3(0, 2.35, 0)));
+      if (!s.visible) continue;
+
+      const ready = storeData.producerCounts[pid];
+      const timer = this.produceTimers.get(pid) ?? 0;
+      const cooking = ready < 6 && hasRecipeIngredients(storeData, pid) && timer > 0;
+      let html: string;
+      if (cooking) {
+        const pct = Math.min(99, Math.round((timer / def.produceTime) * 100));
+        html = `<span class="badge-machine crafting">${def.emoji} ${pct}%</span>`;
+      } else {
+        const parts = def.recipe
+          .map((r) => `${PRODUCTS[r.productId].emoji} ${getMachineInputCount(storeData, pid, r.productId)}/${r.qty}`)
+          .join(' ');
+        const cls = ready > 0 ? 'badge-machine ready' : 'badge-machine';
+        html = `<span class="${cls}">${parts} → ${def.emoji}</span>`;
+      }
+      badges.push({
+        key: `machine_${pid}`,
+        x: clampX(s.x, 60),
+        y: clampY(s.y, 96, 106),
+        html,
+        kind: 'machine',
+      });
     }
 
     // Delivery van badge

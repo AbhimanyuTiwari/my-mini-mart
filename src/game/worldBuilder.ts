@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { DECOR_THEMES, PRODUCTS, STORES } from '../config/gameConfig';
 import { DecorThemeId, ProductId, StoreId } from '../config/types';
-import { formatMoney } from '../core/economy';
+import { formatMoney, getRecipeHintText } from '../core/economy';
 import {
   createCheckoutCounterMesh,
   createDeliveryVanMesh,
@@ -55,23 +55,23 @@ export const STATION_LAYOUTS: StationLayout[] = [
     unlockPadPos: new THREE.Vector3(-5.2, 0, -4.4),
   },
   {
-    productId: 'milk',
+    productId: 'jam',
     producerPos: new THREE.Vector3(-5.2, 0, 3.4),
-    producerMatPos: new THREE.Vector3(-5.2, 0, 5.25),
+    producerMatPos: new THREE.Vector3(-5.2, 0, 5.15),
     shelfPos: new THREE.Vector3(2.8, 0, -0.4),
     shelfMatPos: new THREE.Vector3(2.8, 0, 0.85),
     unlockPadPos: new THREE.Vector3(-5.2, 0, 3.4),
   },
   {
-    productId: 'bread',
+    productId: 'milk',
     producerPos: new THREE.Vector3(-1.0, 0, -7.4),
-    producerMatPos: new THREE.Vector3(-1.0, 0, -5.85),
+    producerMatPos: new THREE.Vector3(-1.0, 0, -5.75),
     shelfPos: new THREE.Vector3(2.8, 0, -4.0),
     shelfMatPos: new THREE.Vector3(2.8, 0, -2.75),
     unlockPadPos: new THREE.Vector3(-1.0, 0, -7.4),
   },
   {
-    productId: 'steak',
+    productId: 'pizza',
     producerPos: new THREE.Vector3(3.0, 0, -7.4),
     producerMatPos: new THREE.Vector3(3.0, 0, -5.85),
     shelfPos: new THREE.Vector3(6.4, 0, -0.4),
@@ -136,11 +136,11 @@ export function getProducerCollider(productId: ProductId, pos: THREE.Vector3): A
   if (productId === 'tomato' || productId === 'corn') {
     return makeAABB(`producer_${productId}`, pos.x, pos.z, 1.32, 1.1);
   }
-  if (productId === 'milk') {
-    return makeAABB(`producer_${productId}`, pos.x, pos.z, 1.4, 1.15);
+  if (productId === 'jam') {
+    return makeAABB(`producer_${productId}`, pos.x, pos.z, 1.26, 0.92);
   }
-  if (productId === 'bread') {
-    return makeAABB(`producer_${productId}`, pos.x, pos.z, 1.26, 0.86);
+  if (productId === 'milk') {
+    return makeAABB(`producer_${productId}`, pos.x, pos.z, 1.32, 0.95);
   }
   return makeAABB(`producer_${productId}`, pos.x, pos.z, 1.26, 0.84);
 }
@@ -622,7 +622,12 @@ export function buildMarketWorld(
     const cow = producerGroup.getObjectByName('dairy_cow');
 
     const producerItemSlots = new THREE.Group();
-    producerItemSlots.position.y = layout.productId === 'tomato' || layout.productId === 'corn' ? 0.56 : 1.12;
+    producerItemSlots.position.y =
+      layout.productId === 'tomato' || layout.productId === 'corn'
+        ? 0.56
+        : layout.productId === 'milk'
+          ? 0.62
+          : 1.12;
     producerGroup.add(producerItemSlots);
 
     const producerRing = new THREE.Mesh(
@@ -684,13 +689,22 @@ export function buildMarketWorld(
       const key = `${remRounded}_${pBucket}_${affordable ? 1 : 0}`;
       if (key === lastPadKey) return;
       lastPadKey = key;
+      const shortNames: Record<ProductId, string> = {
+        tomato: 'Tomato',
+        corn: 'Corn',
+        jam: 'Jam',
+        milk: 'Milk',
+        pizza: 'Pizza',
+        coffee: 'Latte',
+      };
       drawUnlockPadCanvas(
         padCanvas,
         def.emoji,
-        def.name.split(' ')[0] === 'Sweet' ? 'Corn' : def.name.split(' ')[0] === 'Fresh' ? 'Milk' : def.name.split(' ')[0] === 'Bakery' ? 'Bakery' : def.name.split(' ')[0] === 'Prime' ? 'Steak' : def.name.split(' ')[0] === 'Artisan' ? 'Cafe' : def.name,
+        shortNames[layout.productId],
         formatMoney(remRounded),
         progress,
-        affordable
+        affordable,
+        getRecipeHintText(layout.productId)
       );
       padTex.needsUpdate = true;
     };

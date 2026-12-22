@@ -279,7 +279,8 @@ export function drawUnlockPadCanvas(
   name: string,
   remainingText: string,
   progress01: number,
-  affordable: boolean
+  affordable: boolean,
+  sublabel = ''
 ): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -343,22 +344,41 @@ export function drawUnlockPadCanvas(
   ctx.stroke();
   ctx.restore();
 
-  // Centered emoji icon
+  // Centered emoji icon + label + optional recipe hint + price
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '60px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
-  ctx.fillText(emoji, w / 2, 64);
+  if (sublabel) {
+    ctx.font = '50px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+    ctx.fillText(emoji, w / 2, 52);
 
-  // Station name with crisp dark outline
-  ctx.font = '800 26px "Fredoka", "Nunito", sans-serif';
-  ctx.lineWidth = 6;
-  ctx.strokeStyle = '#1f2937';
-  ctx.strokeText(name, w / 2, 118);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(name, w / 2, 118);
+    ctx.font = '800 24px "Fredoka", "Nunito", sans-serif';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#1f2937';
+    ctx.strokeText(name, w / 2, 98);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(name, w / 2, 98);
+
+    ctx.font = '800 20px "Fredoka", "Nunito", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#1f2937';
+    ctx.strokeText(sublabel, w / 2, 128);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillText(sublabel, w / 2, 128);
+  } else {
+    ctx.font = '60px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+    ctx.fillText(emoji, w / 2, 64);
+
+    // Station name with crisp dark outline
+    ctx.font = '800 26px "Fredoka", "Nunito", sans-serif';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#1f2937';
+    ctx.strokeText(name, w / 2, 118);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(name, w / 2, 118);
+  }
 
   // Green cash bill icon + remaining price
-  const priceY = 160;
+  const priceY = sublabel ? 168 : 160;
   ctx.font = '800 32px "Fredoka", "Nunito", sans-serif';
   const priceW = ctx.measureText(remainingText).width;
   const billW = 38;

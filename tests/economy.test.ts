@@ -2,23 +2,32 @@ import { describe, expect, it } from 'vitest';
 import {
   addXp,
   calculateOfflineEarnings,
+  canDepositMachineInput,
   canShowInterstitial,
   canUnlockStore,
+  consumeRecipeIngredients,
+  createEmptyStoreProgress,
   createInitialSave,
+  depositMachineInput,
   formatMoney,
+  getMachineInputCount,
+  getMachineInputMaxBuffer,
   getPlayerCarryCapacity,
   getPlayerMoveSpeed,
   getPrestigeMultiplier,
   getPrestigeStarsAvailable,
   getProductSalePrice,
   getReadyQuests,
+  getRecipeHintText,
   getUpgradeCost,
   getUpgradeDef,
   getWorkerCost,
+  hasRecipeIngredients,
   isDailyRewardReady,
   recordInterstitialShown,
 } from '../src/core/economy';
 import { ADMOB_CONFIG } from '../src/config/ads';
+import { PRODUCTS } from '../src/config/gameConfig';
 
 describe('FreshCart Mart Economy & Progression', () => {
   it('formats money cleanly across scales', () => {
@@ -127,5 +136,57 @@ describe('FreshCart Mart Economy & Progression', () => {
     save.cash = 5000;
     expect(canUnlockStore(save, 'beachside')).toBe(true);
     expect(canUnlockStore(save, 'mega')).toBe(false);
+  });
+
+  it('paces raw produce slower and enforces multi-layer crafting recipes & value-add pricing', () => {
+    expect(PRODUCTS.tomato.produceTime).toBeGreaterThanOrEqual(4.0);
+    expect(PRODUCTS.corn.produceTime).toBeGreaterThanOrEqual(5.0);
+
+    // Value-add pricing exceeds sum of ingredients
+    expect(PRODUCTS.jam.sellPrice).toBeGreaterThan(PRODUCTS.tomato.sellPrice * 3);
+    expect(PRODUCTS.milk.sellPrice).toBeGreaterThan(PRODUCTS.corn.sellPrice * 2);
+    expect(PRODUCTS.pizza.sellPrice).toBeGreaterThan(PRODUCTS.tomato.sellPrice * 2 + PRODUCTS.milk.sellPrice);
+    expect(PRODUCTS.coffee.sellPrice).toBeGreaterThan(PRODUCTS.milk.sellPrice * 2);
+
+    expect(getRecipeHintText('tomato')).toBe('');
+    expect(getRecipeHintText('jam')).toBe('3🍅→🍯');
+    expect(getRecipeHintText('milk')).toBe('2🌽→🥛');
+    expect(getRecipeHintText('pizza')).toBe('2🍅+1🥛→🍕');
+    expect(getRecipeHintText('coffee')).toBe('2🥛→☕');
+
+    const store = createEmptyStoreProgress();
+    expect(store.shelfCounts.tomato).toBe(3);
+    expect(store.producerCounts.tomato).toBe(3);
+
+    // Single-ingredient crafting: 3 tomato -> 1 jam (buffer cap = 6)
+    expect(getMachineInputMaxBuffer('jam', 'tomato')).toBe(6);
+    expect(hasRecipeIngredients(store, 'jam')).toBe(false);
+    expect(depositMachineInput(store, 'jam', 'tomato')).toBe(true);
+    expect(depositMachineInput(store, 'jam', 'tomato')).toBe(true);
+    expect(hasRecipeIngredients(store, 'jam')).toBe(false);
+    expect(depositMachineInput(store, 'jam', 'tomato')).toBe(true);
+    expect(hasRecipeIngredients(store, 'jam')).toBe(true);
+    expect(consumeRecipeIngredients(store, 'jam')).toBe(true);
+    expect(getMachineInputCount(store, 'jam', 'tomato')).toBe(0);
+
+    // Buffer caps cleanly at 2x recipe qty
+    for (let i = 0; i < 6; i++) {
+      expect(depositMachineInput(store, 'jam', 'tomato')).toBe(true);
+    }
+    expect(canDepositMachineInput(store, 'jam', 'tomato')).toBe(false);
+    expect(depositMachineInput(store, 'jam', 'tomato')).toBe(false);
+
+    // Reject unrelated ingredients
+    expect(depositMachineInput(store, 'jam', 'corn')).toBe(false);
+
+    // Multi-ingredient crafting: 2 tomato + 1 milk -> 1 pizza
+    expect(depositMachineInput(store, 'pizza', 'tomato')).toBe(true);
+    expect(depositMachineInput(store, 'pizza', 'tomato')).toBe(true);
+    expect(hasRecipeIngredients(store, 'pizza')).toBe(false);
+    expect(depositMachineInput(store, 'pizza', 'milk')).toBe(true);
+    expect(hasRecipeIngredients(store, 'pizza')).toBe(true);
+    expect(consumeRecipeIngredients(store, 'pizza')).toBe(true);
+    expect(getMachineInputCount(store, 'pizza', 'tomato')).toBe(0);
+    expect(getMachineInputCount(store, 'pizza', 'milk')).toBe(0);
   });
 });

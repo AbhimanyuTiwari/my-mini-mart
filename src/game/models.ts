@@ -165,41 +165,75 @@ function buildProductPrototype(productId: ProductId): THREE.Group {
       g.add(bottle, neck, cap, label);
       break;
     }
-    case 'bread': {
-      const loaf = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.14, 0.26, 8, 12),
-        new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.65 })
+    case 'jam': {
+      // Glossy ruby-red glass jar with cream label & gingham cap
+      const jar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.15, 0.16, 0.28, 14),
+        new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.16, metalness: 0.08 })
       );
-      loaf.rotation.z = Math.PI / 2;
-      loaf.scale.set(0.82, 1, 0.9);
-      loaf.position.y = 0.03;
-      g.add(loaf);
-      const scoreMat = new THREE.MeshStandardMaterial({ color: '#fef3c7', roughness: 0.7 });
-      for (let i = -1; i <= 1; i++) {
-        const s = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.04, 0.22), scoreMat);
-        s.position.set(i * 0.12, 0.14, 0);
-        s.rotation.y = 0.35;
-        g.add(s);
-      }
+      jar.position.y = 0.04;
+      const label = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.162, 0.162, 0.13, 14),
+        new THREE.MeshStandardMaterial({ color: '#fef3c7', roughness: 0.45 })
+      );
+      label.position.y = 0.02;
+      const labelDot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.045, 8, 8),
+        new THREE.MeshStandardMaterial({ color: '#e11d48', roughness: 0.3 })
+      );
+      labelDot.position.set(0, 0.02, 0.14);
+      const capRim = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.145, 0.155, 0.05, 12),
+        new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.5 })
+      );
+      capRim.position.y = 0.2;
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.13, 0.14, 0.06, 12),
+        new THREE.MeshStandardMaterial({ color: '#f87171', roughness: 0.4 })
+      );
+      cap.position.y = 0.25;
+      g.add(jar, label, labelDot, capRim, cap);
       break;
     }
-    case 'steak': {
-      const meat = new THREE.Mesh(
-        new THREE.BoxGeometry(0.36, 0.14, 0.28),
-        new THREE.MeshStandardMaterial({ color: '#b91c1c', roughness: 0.32 })
+    case 'pizza': {
+      // Golden wood-fired pizza with red sauce, melted cheese, pepperoni & basil
+      const crust = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.22, 0.07, 16),
+        new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.65 })
       );
-      meat.position.y = 0.02;
-      const marble = new THREE.Mesh(
-        new THREE.BoxGeometry(0.38, 0.05, 0.06),
-        new THREE.MeshStandardMaterial({ color: '#fecaca', roughness: 0.45 })
+      crust.position.y = 0.02;
+      const sauce = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.2, 0.2, 0.03, 16),
+        new THREE.MeshStandardMaterial({ color: '#ef4444', roughness: 0.4 })
       );
-      marble.position.set(0, 0.05, 0.04);
-      const bone = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.04, 0.04, 0.16, 8),
-        new THREE.MeshStandardMaterial({ color: '#fef3c7', roughness: 0.4 })
+      sauce.position.y = 0.05;
+      const cheese = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.185, 0.185, 0.03, 16),
+        new THREE.MeshStandardMaterial({ color: '#fde047', roughness: 0.35 })
       );
-      bone.position.set(-0.08, 0.02, -0.05);
-      g.add(meat, marble, bone);
+      cheese.position.y = 0.065;
+      g.add(crust, sauce, cheese);
+      const pepMat = new THREE.MeshStandardMaterial({ color: '#b91c1c', roughness: 0.4 });
+      for (const [px, pz] of [
+        [-0.08, -0.06],
+        [0.08, -0.05],
+        [-0.05, 0.09],
+        [0.09, 0.07],
+      ]) {
+        const pep = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.02, 10), pepMat);
+        pep.position.set(px, 0.085, pz);
+        g.add(pep);
+      }
+      const basilMat = new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.6 });
+      for (const [bx, bz] of [
+        [0, 0],
+        [0.02, -0.11],
+      ]) {
+        const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.032, 6, 6), basilMat);
+        leaf.scale.set(1.4, 0.4, 0.9);
+        leaf.position.set(bx, 0.092, bz);
+        g.add(leaf);
+      }
       break;
     }
     case 'coffee': {
@@ -591,10 +625,73 @@ export function createProducerStationMesh(
         g.add(bush);
       }
     }
+  } else if (productId === 'jam') {
+    // Artisan Jam Kettle crafting counter with copper pot, simmering ruby jam & intake hopper
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.88, 1.75), woodMat);
+    counter.position.set(0, 0.44, 0);
+    g.add(counter);
+
+    const trim = new THREE.Mesh(
+      new THREE.BoxGeometry(2.52, 0.1, 1.82),
+      new THREE.MeshStandardMaterial({ color: '#be123c', roughness: 0.4 })
+    );
+    trim.position.set(0, 0.88, 0);
+    g.add(trim);
+
+    const kettleMat = new THREE.MeshStandardMaterial({
+      color: '#b45309',
+      metalness: 0.65,
+      roughness: 0.28,
+    });
+    const kettle = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.48, 0.62, 16), kettleMat);
+    kettle.position.set(-0.42, 1.2, -0.18);
+    g.add(kettle);
+
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.54, 0.05, 8, 18), kettleMat);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.set(-0.42, 1.5, -0.18);
+    g.add(rim);
+
+    const jamSurface = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.49, 0.49, 0.06, 16),
+      new THREE.MeshStandardMaterial({
+        color: '#e11d48',
+        emissive: '#9f1239',
+        emissiveIntensity: 0.35,
+        roughness: 0.18,
+      })
+    );
+    jamSurface.position.set(-0.42, 1.48, -0.18);
+    g.add(jamSurface);
+
+    // Brass intake hopper on left for raw tomatoes
+    const hopper = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.18, 0.38, 10),
+      new THREE.MeshStandardMaterial({ color: '#eab308', metalness: 0.55, roughness: 0.32 })
+    );
+    hopper.position.set(-0.92, 1.12, 0.36);
+    g.add(hopper);
+
+    // Wooden stirring spoon resting inside kettle
+    const spoon = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.035, 0.035, 0.85, 8),
+      new THREE.MeshStandardMaterial({ color: '#fde68a', roughness: 0.7 })
+    );
+    spoon.position.set(-0.32, 1.72, -0.2);
+    spoon.rotation.z = -0.32;
+    g.add(spoon);
+
+    // Output tray on the right side of the counter
+    const tray = new THREE.Mesh(
+      new THREE.BoxGeometry(1.15, 0.08, 1.15),
+      new THREE.MeshStandardMaterial({ color: '#fef3c7', roughness: 0.45 })
+    );
+    tray.position.set(0.55, 0.96, 0.08);
+    g.add(tray);
   } else if (productId === 'milk') {
-    // Cozy pasture pen with wooden fence & spotted dairy cow
+    // Cozy dairy pasture pen with wooden fence, corn feed trough, animated cow & milk crate table
     const pad = new THREE.Mesh(
-      new THREE.BoxGeometry(2.8, 0.14, 2.3),
+      new THREE.BoxGeometry(2.6, 0.14, 1.85),
       new THREE.MeshStandardMaterial({ color: '#86efac', roughness: 0.9 })
     );
     pad.position.y = 0.07;
@@ -602,84 +699,93 @@ export function createProducerStationMesh(
 
     // Fence rails
     const fenceMat = new THREE.MeshStandardMaterial({ color: '#b45309', roughness: 0.72 });
-    const backRail = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 0.1), fenceMat);
-    backRail.position.set(0, 0.56, -1.05);
+    const backRail = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.1, 0.1), fenceMat);
+    backRail.position.set(0, 0.56, -0.84);
     const backRailLow = backRail.clone();
     backRailLow.position.y = 0.3;
     g.add(backRail, backRailLow);
-    for (const px of [-1.25, -0.4, 0.4, 1.25]) {
+    for (const px of [-1.18, -0.4, 0.4, 1.18]) {
       const p = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.72, 0.12), fenceMat);
-      p.position.set(px, 0.36, -1.05);
+      p.position.set(px, 0.36, -0.84);
       g.add(p);
     }
     const cow = createCowMesh();
-    cow.position.set(-0.2, 0.1, -0.25);
-    cow.rotation.y = 0.35;
+    cow.position.set(-0.18, 0.1, -0.22);
+    cow.rotation.y = 0.32;
     cow.name = 'dairy_cow';
     g.add(cow);
-  } else if (productId === 'bread') {
-    // Charming stone brick bakery oven with warm glowing hearth
-    const counter = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.9, 1.7), woodMat);
+
+    // Wooden corn feed trough on left
+    const trough = new THREE.Mesh(
+      new THREE.BoxGeometry(0.76, 0.28, 0.48),
+      woodMat
+    );
+    trough.position.set(-0.82, 0.26, 0.56);
+    g.add(trough);
+    const feed = new THREE.Mesh(
+      new THREE.BoxGeometry(0.64, 0.12, 0.36),
+      new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.85 })
+    );
+    feed.position.set(-0.82, 0.38, 0.56);
+    g.add(feed);
+
+    // Small milk crate table on right
+    const milkTable = new THREE.Mesh(
+      new THREE.BoxGeometry(0.88, 0.46, 0.72),
+      new THREE.MeshStandardMaterial({ color: '#e0f2fe', roughness: 0.4 })
+    );
+    milkTable.position.set(0.76, 0.35, 0.46);
+    g.add(milkTable);
+  } else if (productId === 'pizza') {
+    // Charming stone brick wood-fired pizza oven with glowing hearth & checkered pizzeria awning
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.9, 1.65), woodMat);
     counter.position.set(0, 0.45, 0);
     g.add(counter);
 
     const oven = new THREE.Mesh(
-      new THREE.BoxGeometry(1.4, 1.15, 1.2),
+      new THREE.BoxGeometry(1.38, 1.12, 1.16),
       new THREE.MeshStandardMaterial({ color: '#d6d3d1', roughness: 0.8 })
     );
-    oven.position.set(-0.35, 1.25, -0.15);
+    oven.position.set(-0.38, 1.24, -0.15);
     g.add(oven);
 
     const roof = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.75, 0.85, 0.5, 12, 1, false, 0, Math.PI),
+      new THREE.CylinderGeometry(0.74, 0.82, 0.48, 12, 1, false, 0, Math.PI),
       new THREE.MeshStandardMaterial({ color: '#c2410c', roughness: 0.65 })
     );
     roof.rotation.z = Math.PI / 2;
     roof.rotation.y = Math.PI / 2;
-    roof.position.set(-0.35, 1.75, -0.15);
+    roof.position.set(-0.38, 1.72, -0.15);
     g.add(roof);
 
     const glow = new THREE.Mesh(
-      new THREE.BoxGeometry(0.68, 0.52, 0.15),
+      new THREE.BoxGeometry(0.68, 0.5, 0.15),
       new THREE.MeshStandardMaterial({
         color: '#fb923c',
         emissive: '#ea580c',
         emissiveIntensity: 1.4,
       })
     );
-    glow.position.set(-0.35, 1.2, 0.44);
+    glow.position.set(-0.38, 1.2, 0.42);
     g.add(glow);
 
     const chimney = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.16, 0.2, 0.85, 10),
+      new THREE.CylinderGeometry(0.16, 0.2, 0.82, 10),
       new THREE.MeshStandardMaterial({ color: '#78716c', roughness: 0.75 })
     );
-    chimney.position.set(-0.55, 2.35, -0.35);
+    chimney.position.set(-0.56, 2.32, -0.34);
     g.add(chimney);
-  } else if (productId === 'steak') {
-    // Artisan butcher & grill counter with brass hood
-    const base = new THREE.Mesh(
-      new THREE.BoxGeometry(2.5, 0.92, 1.65),
-      new THREE.MeshStandardMaterial({ color: '#fef2f2', roughness: 0.35 })
-    );
-    base.position.y = 0.46;
-    g.add(base);
-    const grill = new THREE.Mesh(
-      new THREE.BoxGeometry(1.7, 0.12, 1.1),
-      new THREE.MeshStandardMaterial({ color: '#1f2937', metalness: 0.7, roughness: 0.3 })
-    );
-    grill.position.set(0, 0.96, 0);
-    g.add(grill);
+
     const awning = new THREE.Mesh(
-      new THREE.BoxGeometry(2.7, 0.18, 0.95),
-      new THREE.MeshStandardMaterial({ map: getStripedAwningTexture('#b91c1c', '#fff7ed'), roughness: 0.55 })
+      new THREE.BoxGeometry(2.65, 0.18, 0.92),
+      new THREE.MeshStandardMaterial({ map: getStripedAwningTexture('#dc2626', '#fffbeb'), roughness: 0.55 })
     );
-    awning.position.set(0, 2.35, -0.35);
+    awning.position.set(0, 2.42, -0.35);
     awning.rotation.x = 0.22;
     g.add(awning);
-    for (const px of [-1.15, 1.15]) {
+    for (const px of [-1.14, 1.14]) {
       const p = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.5, 8), woodMat);
-      p.position.set(px, 1.6, -0.68);
+      p.position.set(px, 1.62, -0.68);
       g.add(p);
     }
   } else {

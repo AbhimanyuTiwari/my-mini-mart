@@ -252,14 +252,13 @@ describe('Physics & Collision', () => {
     const npcRadius = 0.38;
     const { aabbs, circles } = getWorldColliders(STATION_LAYOUTS.map((l) => l.productId));
     const grid = buildNavGrid(npcRadius, aabbs, circles, WORLD_BOUNDS);
-    const corn = STATION_LAYOUTS.find((l) => l.productId === 'corn')!;
 
     const browseSlots: [number, number][] = [
       [-0.85, 1.22],
       [0.0, 1.28],
       [0.85, 1.22],
       [-1.55, 0.35],
-      [1.55, 0.35],
+      [0.45, 1.34],
     ];
 
     const walkLeg = (label: string, start: Vec2, goal: Vec2): Vec2 => {
@@ -302,19 +301,22 @@ describe('Physics & Collision', () => {
       return pos;
     };
 
-    // Test every browse slot on the corn shelf from entrance -> corn -> queue -> entrance
-    for (let i = 0; i < browseSlots.length; i++) {
-      const [ox, oz] = browseSlots[i];
-      const safeSlot = sanitizeTargetPoint(
-        { x: corn.shelfPos.x + ox, z: corn.shelfPos.z + oz },
-        npcRadius,
-        aabbs,
-        circles,
-        WORLD_BOUNDS
-      );
-      const atCorn = walkLeg(`corn_slot_${i}_inbound`, STORE_ENTRANCE_POS, safeSlot);
-      const atQueue = walkLeg(`corn_slot_${i}_to_queue`, atCorn, CHECKOUT_QUEUE_START);
-      walkLeg(`corn_slot_${i}_exit`, atQueue, STORE_ENTRANCE_POS);
+    // Test every browse slot on the corn, jam, and pizza shelves: entrance -> shelf -> queue -> entrance
+    for (const targetPid of ['corn', 'jam', 'pizza'] as const) {
+      const targetLayout = STATION_LAYOUTS.find((l) => l.productId === targetPid)!;
+      for (let i = 0; i < browseSlots.length; i++) {
+        const [ox, oz] = browseSlots[i];
+        const safeSlot = sanitizeTargetPoint(
+          { x: targetLayout.shelfPos.x + ox, z: targetLayout.shelfPos.z + oz },
+          npcRadius,
+          aabbs,
+          circles,
+          WORLD_BOUNDS
+        );
+        const atShelf = walkLeg(`${targetPid}_slot_${i}_inbound`, STORE_ENTRANCE_POS, safeSlot);
+        const atQueue = walkLeg(`${targetPid}_slot_${i}_to_queue`, atShelf, CHECKOUT_QUEUE_START);
+        walkLeg(`${targetPid}_slot_${i}_exit`, atQueue, STORE_ENTRANCE_POS);
+      }
     }
   });
 });

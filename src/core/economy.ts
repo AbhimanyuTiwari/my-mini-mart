@@ -26,26 +26,34 @@ export function createEmptyStoreProgress(): StoreProgress {
     unlockPaid: {
       tomato: 0,
       corn: 0,
+      jam: 0,
       milk: 0,
-      bread: 0,
-      steak: 0,
+      pizza: 0,
       coffee: 0,
     },
     shelfCounts: {
-      tomato: 4,
+      tomato: 3,
       corn: 0,
+      jam: 0,
       milk: 0,
-      bread: 0,
-      steak: 0,
+      pizza: 0,
       coffee: 0,
     },
     producerCounts: {
-      tomato: 4,
+      tomato: 3,
       corn: 0,
+      jam: 0,
       milk: 0,
-      bread: 0,
-      steak: 0,
+      pizza: 0,
       coffee: 0,
+    },
+    machineInputs: {
+      tomato: {},
+      corn: {},
+      jam: {},
+      milk: {},
+      pizza: {},
+      coffee: {},
     },
     workers: {
       cashier: 0,
@@ -55,6 +63,87 @@ export function createEmptyStoreProgress(): StoreProgress {
     },
     cashPile: 0,
   };
+}
+
+export function getMachineInputCount(
+  store: StoreProgress,
+  machinePid: ProductId,
+  inputPid: ProductId
+): number {
+  return store.machineInputs?.[machinePid]?.[inputPid] ?? 0;
+}
+
+export function getMachineInputMaxBuffer(
+  machinePid: ProductId,
+  inputPid: ProductId
+): number {
+  const recipe = PRODUCTS[machinePid]?.recipe;
+  if (!recipe) return 0;
+  const req = recipe.find((r) => r.productId === inputPid);
+  return req ? req.qty * 2 : 0;
+}
+
+export function canDepositMachineInput(
+  store: StoreProgress,
+  machinePid: ProductId,
+  inputPid: ProductId
+): boolean {
+  const maxBuf = getMachineInputMaxBuffer(machinePid, inputPid);
+  if (maxBuf <= 0) return false;
+  return getMachineInputCount(store, machinePid, inputPid) < maxBuf;
+}
+
+export function depositMachineInput(
+  store: StoreProgress,
+  machinePid: ProductId,
+  inputPid: ProductId
+): boolean {
+  if (!canDepositMachineInput(store, machinePid, inputPid)) return false;
+  if (!store.machineInputs) {
+    store.machineInputs = {
+      tomato: {},
+      corn: {},
+      jam: {},
+      milk: {},
+      pizza: {},
+      coffee: {},
+    };
+  }
+  if (!store.machineInputs[machinePid]) {
+    store.machineInputs[machinePid] = {};
+  }
+  store.machineInputs[machinePid][inputPid] = getMachineInputCount(store, machinePid, inputPid) + 1;
+  return true;
+}
+
+export function hasRecipeIngredients(
+  store: StoreProgress,
+  machinePid: ProductId
+): boolean {
+  const recipe = PRODUCTS[machinePid]?.recipe;
+  if (!recipe || recipe.length === 0) return true;
+  return recipe.every((r) => getMachineInputCount(store, machinePid, r.productId) >= r.qty);
+}
+
+export function consumeRecipeIngredients(
+  store: StoreProgress,
+  machinePid: ProductId
+): boolean {
+  const recipe = PRODUCTS[machinePid]?.recipe;
+  if (!recipe || recipe.length === 0) return true;
+  if (!hasRecipeIngredients(store, machinePid)) return false;
+  for (const r of recipe) {
+    store.machineInputs[machinePid][r.productId] =
+      getMachineInputCount(store, machinePid, r.productId) - r.qty;
+  }
+  return true;
+}
+
+export function getRecipeHintText(pid: ProductId): string {
+  const def = PRODUCTS[pid];
+  if (!def?.recipe || def.recipe.length === 0) return '';
+  const inputs = def.recipe.map((r) => `${r.qty}${PRODUCTS[r.productId].emoji}`).join('+');
+  return `${inputs}→${def.emoji}`;
 }
 
 export function createInitialSave(now = Date.now()): GameSaveData {

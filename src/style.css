@@ -218,7 +218,8 @@ body,
 .badge-unlock,
 .badge-want,
 .badge-cash,
-.badge-delivery {
+.badge-delivery,
+.badge-machine {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -229,6 +230,25 @@ body,
   font-weight: 700;
   border: 2px solid #fff;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+}
+
+.badge-machine {
+  background: rgba(30, 27, 24, 0.86);
+  color: #fef3c7;
+  font-size: 12px;
+  padding: 4px 9px;
+  white-space: nowrap;
+}
+
+.badge-machine.crafting {
+  background: linear-gradient(180deg, #f59e0b, #d97706);
+  color: #fff;
+  animation: pulseScale 0.9s infinite;
+}
+
+.badge-machine.ready {
+  background: linear-gradient(180deg, #16a34a, #15803d);
+  color: #fff;
 }
 
 .badge-unlock {

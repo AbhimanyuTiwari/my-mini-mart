@@ -1,4 +1,4 @@
-export type ProductId = 'tomato' | 'corn' | 'milk' | 'bread' | 'steak' | 'coffee';
+export type ProductId = 'tomato' | 'corn' | 'jam' | 'milk' | 'pizza' | 'coffee';
 
 export type StoreId = 'neighborhood' | 'beachside' | 'mega';
 
@@ -9,6 +9,11 @@ export type WorkerRole = 'cashier' | 'stocker' | 'harvester' | 'manager';
 export type StationKind = 'producer' | 'shelf' | 'checkout' | 'unlockPad';
 
 export type BoostType = 'doubleCash' | 'turboSpeed';
+
+export interface RecipeInput {
+  productId: ProductId;
+  qty: number;
+}
 
 export interface ProductDef {
   id: ProductId;
@@ -21,6 +26,8 @@ export interface ProductDef {
   accent: string;
   shelfCapacity: number;
   unlockCost: number;
+  tier: 1 | 2 | 3;
+  recipe?: RecipeInput[];
   storeUnlockLevel?: number;
 }
 
@@ -136,6 +143,7 @@ export interface StoreProgress {
   unlockPaid: Record<ProductId, number>;
   shelfCounts: Record<ProductId, number>;
   producerCounts: Record<ProductId, number>;
+  machineInputs: Record<ProductId, Partial<Record<ProductId, number>>>;
   workers: Record<WorkerRole, number>;
   cashPile: number;
 }
