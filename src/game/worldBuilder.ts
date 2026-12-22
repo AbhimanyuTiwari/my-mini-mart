@@ -19,10 +19,12 @@ import {
 } from './physics';
 import {
   drawUnlockPadCanvas,
-  getCheckerTileTexture,
-  getCobbleTexture,
   getFloorMatTexture,
   getGroundTexture,
+  getParkingCurbTexture,
+  getRoadTexture,
+  getStoreFloorTexture,
+  getStoreSignTexture,
   getStripedAwningTexture,
 } from './textures';
 
@@ -88,18 +90,19 @@ export const STATION_LAYOUTS: StationLayout[] = [
 
 export const CHECKOUT_POS = new THREE.Vector3(3.4, 0, 4.6);
 export const CHECKOUT_MAT_POS = new THREE.Vector3(3.4, 0, 3.15);
-export const CHECKOUT_QUEUE_START = new THREE.Vector3(3.4, 0, 6.25);
+export const CHECKOUT_QUEUE_START = new THREE.Vector3(3.4, 0, 6.15);
 export const CASH_PILE_POS = new THREE.Vector3(0.8, 0, 4.4);
-export const TRASH_BIN_POS = new THREE.Vector3(-2.6, 0, 4.6);
-export const TRASH_MAT_POS = new THREE.Vector3(-2.6, 0, 3.45);
+// Tucked snugly inside the front-left 90-degree indoor corner of the store
+export const TRASH_BIN_POS = new THREE.Vector3(-2.12, 0, 6.45);
+export const TRASH_MAT_POS = new THREE.Vector3(-1.12, 0, 6.25);
 export const DELIVERY_POS = new THREE.Vector3(-6.8, 0, 6.8);
 export const DELIVERY_MAT_POS = new THREE.Vector3(-4.2, 0, 6.8);
-export const STORE_ENTRANCE_POS = new THREE.Vector3(0.8, 0, 9.5);
+export const STORE_ENTRANCE_POS = new THREE.Vector3(2.4, 0, 9.5);
 export const PLAYER_SPAWN_POS = new THREE.Vector3(-0.6, 0, 2.35);
 
 export const WORLD_BOUNDS: WorldBounds = {
   minX: -10.4,
-  maxX: 9.6,
+  maxX: 8.35,
   minZ: -9.0,
   maxZ: 10.2,
 };
@@ -117,17 +120,17 @@ const TREE_COORDS: readonly [number, number, number][] = [
 
 const POT_COORDS: readonly [number, number][] = [
   [-9.6, -8.3],
-  [9.0, -8.3],
-  [-9.6, 3.4],
-  [9.0, 2.2],
+  [-9.6, 5.2],
+  [9.8, -8.3],
+  [9.8, 3.0],
 ];
 
 const LAMP_COORDS: readonly [number, number][] = [
   [-9.6, -5.8],
-  [9.0, -2.2],
+  [9.8, -2.5],
 ];
 
-const FOUNTAIN_POS = { x: 7.4, z: 7.4, radius: 1.15 };
+const FOUNTAIN_POS = { x: -7.8, z: 3.4, radius: 1.05 };
 
 export function getProducerCollider(productId: ProductId, pos: THREE.Vector3): AABBCollider {
   if (productId === 'tomato' || productId === 'corn') {
@@ -165,7 +168,13 @@ export function getWorldColliders(
     getCheckoutCollider(),
     getTrashBinCollider(),
     getDeliveryVanCollider(),
-    makeAABB('header_wall', 1.4, -9.4, 7.8, 0.28),
+    // Supermarket outer & partition walls (huge farm archway on left, wide front entrance!)
+    makeAABB('header_wall', 2.95, -9.4, 5.5, 0.25),
+    makeAABB('right_wall', 8.75, -1.1, 0.25, 8.05),
+    makeAABB('left_wall_back', -2.85, -7.45, 0.22, 1.68),
+    makeAABB('left_wall_front', -2.85, 5.9, 0.22, 1.05),
+    makeAABB('front_wall_left', -1.625, 7.2, 1.22, 0.2),
+    makeAABB('front_wall_right', 6.975, 7.2, 1.77, 0.2),
   ];
 
   for (const layout of STATION_LAYOUTS) {
@@ -263,40 +272,31 @@ export function buildMarketWorld(
     root.add(oceanMesh);
   }
 
-  // Cobblestone courtyard apron around the farm & entrance
-  const plaza = new THREE.Mesh(
-    new THREE.BoxGeometry(22.4, 0.1, 21.2),
-    new THREE.MeshStandardMaterial({ map: getCobbleTexture(), roughness: 0.85 })
+  // Compact concrete driveway pad under Delivery Van (outdoor farm stays lush green grass!)
+  const driveway = new THREE.Mesh(
+    new THREE.BoxGeometry(6.2, 0.08, 3.2),
+    new THREE.MeshStandardMaterial({ color: '#d6d3d1', roughness: 0.9 })
   );
-  plaza.position.set(-0.2, -0.05, 0.2);
-  plaza.receiveShadow = true;
-  root.add(plaza);
+  driveway.position.set(-6.8, -0.04, 6.8);
+  driveway.receiveShadow = true;
+  root.add(driveway);
 
-  // Flush ceramic checkered market floor covering shelves & checkout (no raised trip bars!)
+  // Authentic bright indoor supermarket floor (x: -2.85..8.75, z: -9.4..7.2)
   const marketFloor = new THREE.Mesh(
-    new THREE.BoxGeometry(11.8, 0.14, 12.2),
+    new THREE.BoxGeometry(11.6, 0.12, 16.6),
     new THREE.MeshStandardMaterial({
-      map: getCheckerTileTexture(floorA, floorB, 6, 6),
-      roughness: storeId === 'mega' ? 0.22 : 0.34,
-      metalness: storeId === 'mega' ? 0.08 : 0.02,
+      map: getStoreFloorTexture(floorA, floorB, 4, 5),
+      roughness: storeId === 'mega' ? 0.2 : 0.3,
+      metalness: storeId === 'mega' ? 0.08 : 0.03,
     })
   );
-  marketFloor.position.set(2.9, -0.066, -0.1);
+  marketFloor.position.set(2.95, -0.056, -1.1);
   marketFloor.receiveShadow = true;
   root.add(marketFloor);
 
-  // Subtle painted floor trim line flush at floor level (zero collision mismatch)
-  const trimStrip = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.16, 12.2),
-    new THREE.MeshBasicMaterial({ color: decor.trim, transparent: true, opacity: 0.55 })
-  );
-  trimStrip.rotation.x = -Math.PI / 2;
-  trimStrip.position.set(-3.02, 0.006, -0.1);
-  root.add(trimStrip);
-
   // Golden fever overlay (fades in during Rush Hour Fever!)
   const feverFloorOverlay = new THREE.Mesh(
-    new THREE.PlaneGeometry(11.6, 12.0),
+    new THREE.PlaneGeometry(11.2, 16.0),
     new THREE.MeshBasicMaterial({
       color: '#facc15',
       transparent: true,
@@ -305,33 +305,200 @@ export function buildMarketWorld(
     })
   );
   feverFloorOverlay.rotation.x = -Math.PI / 2;
-  feverFloorOverlay.position.set(2.9, 0.014, -0.1);
+  feverFloorOverlay.position.set(2.95, 0.014, -1.1);
   root.add(feverFloorOverlay);
 
-  // Charming decorative entrance awning arch along back wall
-  const headerWall = new THREE.Mesh(
-    new THREE.BoxGeometry(15.6, 2.2, 0.45),
-    new THREE.MeshStandardMaterial({
-      color: storeId === 'mega' ? '#fef3c7' : '#fffbeb',
-      roughness: 0.65,
-    })
-  );
-  headerWall.position.set(1.4, 1.1, -9.4);
-  headerWall.castShadow = true;
-  headerWall.receiveShadow = true;
-  root.add(headerWall);
+  // --- AUTHENTIC SUPERMARKET STORE ARCHITECTURE ---
+  const wallMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.62 });
+  const fasciaGreenMat = new THREE.MeshStandardMaterial({ color: awningA, roughness: 0.42 });
+  const fasciaBlueMat = new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.42 });
+  const baseboardMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.55 });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: '#bae6fd',
+    transparent: true,
+    opacity: 0.5,
+    roughness: 0.1,
+    metalness: 0.25,
+  });
+  const frameMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.35, metalness: 0.4 });
 
+  // 1) Back Supermarket Wall with fascia stripes, display windows & glowing Signboard
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(11.8, 2.65, 0.45), wallMat);
+  backWall.position.set(2.95, 1.325, -9.4);
+  backWall.castShadow = true;
+  backWall.receiveShadow = true;
+  root.add(backWall);
+
+  const backGreenBand = new THREE.Mesh(new THREE.BoxGeometry(12.0, 0.34, 0.52), fasciaGreenMat);
+  backGreenBand.position.set(2.95, 2.52, -9.38);
+  const backBlueBand = new THREE.Mesh(new THREE.BoxGeometry(12.0, 0.18, 0.52), fasciaBlueMat);
+  backBlueBand.position.set(2.95, 2.24, -9.38);
+  const backBaseboard = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.22, 0.08), baseboardMat);
+  backBaseboard.position.set(2.95, 0.11, -9.15);
+  root.add(backGreenBand, backBlueBand, backBaseboard);
+
+  // Back storefront striped awning canopy
   const mainAwning = new THREE.Mesh(
-    new THREE.BoxGeometry(16.2, 0.32, 1.7),
+    new THREE.BoxGeometry(12.1, 0.22, 1.45),
     new THREE.MeshStandardMaterial({
       map: getStripedAwningTexture(awningA, awningB),
-      roughness: 0.55,
+      roughness: 0.52,
     })
   );
-  mainAwning.position.set(1.4, 2.32, -8.65);
-  mainAwning.rotation.x = 0.26;
+  mainAwning.position.set(2.95, 2.02, -8.7);
+  mainAwning.rotation.x = 0.24;
   mainAwning.castShadow = true;
   root.add(mainAwning);
+
+  // Glowing 3D "NEIGHBORHOOD MART" / store signboard mounted above back fascia
+  const signBacking = new THREE.Mesh(
+    new THREE.BoxGeometry(7.0, 1.45, 0.22),
+    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.35 })
+  );
+  signBacking.position.set(2.95, 3.35, -9.32);
+  signBacking.castShadow = true;
+  const signFace = new THREE.Mesh(
+    new THREE.PlaneGeometry(6.75, 1.32),
+    new THREE.MeshBasicMaterial({ map: getStoreSignTexture(store.name, awningA) })
+  );
+  signFace.position.set(2.95, 3.35, -9.2);
+  root.add(signBacking, signFace);
+
+  // Sunlit display windows along back wall
+  for (const wx of [-0.6, 6.5]) {
+    const winFrame = new THREE.Mesh(new THREE.BoxGeometry(2.78, 1.24, 0.08), frameMat);
+    winFrame.position.set(wx, 1.15, -9.15);
+    const winPane = new THREE.Mesh(new THREE.PlaneGeometry(2.56, 1.04), glassMat);
+    winPane.position.set(wx, 1.15, -9.10);
+    root.add(winFrame, winPane);
+  }
+
+  // 2) Right Supermarket Wall with matching retail stripes & windows
+  const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.85, 16.8), wallMat);
+  rightWall.position.set(8.75, 0.925, -1.1);
+  rightWall.castShadow = true;
+  rightWall.receiveShadow = true;
+  const rightGreenBand = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.26, 16.9), fasciaGreenMat);
+  rightGreenBand.position.set(8.75, 1.76, -1.1);
+  const rightBlueBand = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, 16.9), fasciaBlueMat);
+  rightBlueBand.position.set(8.75, 1.54, -1.1);
+  root.add(rightWall, rightGreenBand, rightBlueBand);
+  for (const wz of [-5.8, -1.0, 3.6]) {
+    const pane = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.9), glassMat);
+    pane.rotation.y = -Math.PI / 2;
+    pane.position.set(8.51, 0.95, wz);
+    root.add(pane);
+  }
+
+  // 3) Left Indoor/Outdoor Partition Wall with HUGE open farm archway (z: -5.6..4.8)
+  const leftWallBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.85, 3.8), wallMat);
+  leftWallBack.position.set(-2.85, 0.925, -7.5);
+  leftWallBack.castShadow = true;
+  leftWallBack.receiveShadow = true;
+  const leftBackGreen = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.26, 3.9), fasciaGreenMat);
+  leftBackGreen.position.set(-2.85, 1.76, -7.5);
+  const leftBackBlue = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, 3.9), fasciaBlueMat);
+  leftBackBlue.position.set(-2.85, 1.54, -7.5);
+
+  const leftWallFront = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.45, 2.4), wallMat);
+  leftWallFront.position.set(-2.85, 0.725, 6.0);
+  leftWallFront.castShadow = true;
+  leftWallFront.receiveShadow = true;
+  const leftFrontGreen = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.22, 2.5), fasciaGreenMat);
+  leftFrontGreen.position.set(-2.85, 1.38, 6.0);
+  const leftFrontBlue = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.12, 2.5), fasciaBlueMat);
+  leftFrontBlue.position.set(-2.85, 1.19, 6.0);
+  root.add(leftWallBack, leftBackGreen, leftBackBlue, leftWallFront, leftFrontGreen, leftFrontBlue);
+
+  // Subtle green doorway threshold marking the farm-to-store archway
+  const farmThreshold = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.32, 10.4),
+    new THREE.MeshBasicMaterial({ color: awningA, transparent: true, opacity: 0.4 })
+  );
+  farmThreshold.rotation.x = -Math.PI / 2;
+  farmThreshold.position.set(-2.85, 0.012, -0.4);
+  root.add(farmThreshold);
+
+  // 4) Low Front Glass Cutaway Storefront + Wide Sliding Door Entrance + Coral Welcome Mat
+  const frontLeftWall = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.42, 0.36), wallMat);
+  frontLeftWall.position.set(-1.625, 0.21, 7.2);
+  frontLeftWall.castShadow = true;
+  const frontLeftStripe = new THREE.Mesh(new THREE.BoxGeometry(2.47, 0.14, 0.42), fasciaGreenMat);
+  frontLeftStripe.position.set(-1.625, 0.40, 7.2);
+  const frontLeftGlass = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.28, 0.08), glassMat);
+  frontLeftGlass.position.set(-1.625, 0.61, 7.2);
+
+  const frontRightWall = new THREE.Mesh(new THREE.BoxGeometry(3.55, 0.42, 0.36), wallMat);
+  frontRightWall.position.set(6.975, 0.21, 7.2);
+  frontRightWall.castShadow = true;
+  const frontRightStripe = new THREE.Mesh(new THREE.BoxGeometry(3.57, 0.14, 0.42), fasciaGreenMat);
+  frontRightStripe.position.set(6.975, 0.40, 7.2);
+  const frontRightGlass = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.28, 0.08), glassMat);
+  frontRightGlass.position.set(6.975, 0.61, 7.2);
+  root.add(frontLeftWall, frontLeftStripe, frontLeftGlass, frontRightWall, frontRightStripe, frontRightGlass);
+
+  // Silver entrance door pillars & slid-open glass panels
+  for (const px of [-0.38, 5.18]) {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.9, 0.26), frameMat);
+    pillar.position.set(px, 0.45, 7.2);
+    pillar.castShadow = true;
+    root.add(pillar);
+  }
+  for (const dx of [-0.95, 5.75]) {
+    const slidingGlass = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.65, 0.06), glassMat);
+    slidingGlass.position.set(dx, 0.38, 7.06);
+    root.add(slidingGlass);
+  }
+
+  // Iconic coral-red supermarket welcome mat inside entrance
+  const welcomeMat = new THREE.Mesh(
+    new THREE.PlaneGeometry(5.0, 1.25),
+    new THREE.MeshBasicMaterial({ color: '#fb7185', transparent: true, opacity: 0.72 })
+  );
+  welcomeMat.rotation.x = -Math.PI / 2;
+  welcomeMat.position.set(2.4, 0.015, 6.65);
+  root.add(welcomeMat);
+
+  // 5) Outdoor Sidewalk, Iconic Red/White Striped Curb & Asphalt Road
+  const sidewalk = new THREE.Mesh(
+    new THREE.BoxGeometry(26, 0.08, 2.2),
+    new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.85 })
+  );
+  sidewalk.position.set(-0.5, -0.04, 8.45);
+  sidewalk.receiveShadow = true;
+  root.add(sidewalk);
+
+  const curb = new THREE.Mesh(
+    new THREE.BoxGeometry(26, 0.14, 0.38),
+    new THREE.MeshStandardMaterial({ map: getParkingCurbTexture(), roughness: 0.6 })
+  );
+  curb.position.set(-0.5, 0.02, 9.65);
+  curb.receiveShadow = true;
+  root.add(curb);
+
+  const road = new THREE.Mesh(
+    new THREE.PlaneGeometry(40, 5.6),
+    new THREE.MeshStandardMaterial({ map: getRoadTexture(), roughness: 0.92 })
+  );
+  road.rotation.x = -Math.PI / 2;
+  road.position.set(-0.5, -0.05, 12.6);
+  road.receiveShadow = true;
+  root.add(road);
+
+  // 6) Cute indoor shopping basket stack tucked cleanly in the front-right corner
+  const basketGroup = new THREE.Group();
+  const basketColors = ['#ef4444', '#0ea5e9', '#22c55e'];
+  for (let i = 0; i < 3; i++) {
+    const b = new THREE.Mesh(
+      new THREE.BoxGeometry(0.56, 0.24, 0.42),
+      new THREE.MeshStandardMaterial({ color: basketColors[i], roughness: 0.45 })
+    );
+    b.position.y = 0.12 + i * 0.18;
+    b.castShadow = true;
+    basketGroup.add(b);
+  }
+  basketGroup.position.set(8.15, 0, 6.45);
+  root.add(basketGroup);
 
   // Open-top Checkout Counter & Cash Pile Pad
   const checkoutMesh = createCheckoutCounterMesh(awningA, awningB);

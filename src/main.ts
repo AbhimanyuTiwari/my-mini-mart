@@ -78,11 +78,29 @@ function boot(): void {
     }
   };
 
+  let lastBackPressAt = 0;
+  const handleBackPress = (): 'handled' | 'warned' | 'exit' => {
+    if (ui.handleBackAction()) {
+      lastBackPressAt = 0;
+      return 'handled';
+    }
+    const now = Date.now();
+    if (now - lastBackPressAt < 2000) {
+      persistSave(engine.getSave());
+      audio.pause();
+      return 'exit';
+    }
+    lastBackPressAt = now;
+    ui.showToast('Press back again to exit', 'info');
+    return 'warned';
+  };
+
   // Expose lightweight debug & native lifecycle handle
   (window as unknown as Record<string, unknown>).__FRESHCART__ = {
     engine,
     ui,
     setAppPaused,
+    handleBackPress,
   };
 
   // Pause audio/engine cleanly on lock screen, app switch, or tab background

@@ -428,9 +428,6 @@ export function getProductSignTexture(emoji: string, accentColor: string): THREE
   return tex;
 }
 
-/**
- * Clean rounded-rectangle floor interaction mat with subtle border.
- */
 export function getFloorMatTexture(
   fillColor: string,
   borderColor: string,
@@ -468,3 +465,132 @@ export function getFloorMatTexture(
   textureCache.set(key, tex);
   return tex;
 }
+
+
+/**
+ * Warm bright supermarket indoor flooring with broad alternating lanes & subtle ceramic grout.
+ */
+export function getStoreFloorTexture(
+  colorA: string,
+  colorB: string,
+  repeatX = 4,
+  repeatY = 5
+): THREE.CanvasTexture {
+  const key = `store_floor_${colorA}_${colorB}_${repeatX}_${repeatY}`;
+  if (textureCache.has(key)) return textureCache.get(key)!;
+  const [canvas, ctx] = makeCanvas(256, 256);
+
+  ctx.fillStyle = colorA;
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillStyle = colorB;
+  ctx.fillRect(0, 0, 256, 128);
+
+  // Subtle vertical ceramic seams
+  ctx.strokeStyle = 'rgba(120, 90, 50, 0.08)';
+  ctx.lineWidth = 3;
+  for (let x = 0; x <= 256; x += 128) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 256);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(0, 128);
+  ctx.lineTo(256, 128);
+  ctx.stroke();
+
+  // Gentle floor sheen
+  const sheen = ctx.createLinearGradient(0, 0, 0, 256);
+  sheen.addColorStop(0, 'rgba(255,255,255,0.14)');
+  sheen.addColorStop(0.5, 'rgba(255,255,255,0)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0.10)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, 256, 256);
+
+  return finalizeTexture(key, canvas, repeatX, repeatY);
+}
+
+/**
+ * Crisp glowing supermarket fascia signboard mounted above the back storefront wall.
+ */
+export function getStoreSignTexture(storeName: string, accentColor: string): THREE.CanvasTexture {
+  const key = `store_sign_${storeName}_${accentColor}`;
+  if (textureCache.has(key)) return textureCache.get(key)!;
+  const [canvas, ctx] = makeCanvas(512, 128);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.roundRect(0, 0, 512, 128, 22);
+  ctx.fill();
+
+  ctx.fillStyle = accentColor;
+  ctx.beginPath();
+  ctx.roundRect(10, 10, 492, 108, 16);
+  ctx.fill();
+
+  // Blue retail accent strip along bottom inside frame
+  ctx.fillStyle = '#0284c7';
+  ctx.beginPath();
+  ctx.roundRect(10, 96, 492, 22, [0, 0, 16, 16]);
+  ctx.fill();
+
+  const label = storeName.toUpperCase();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '800 40px "Fredoka", "Nunito", sans-serif';
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
+  ctx.strokeText(`🛒 ${label}`, 256, 56);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(`🛒 ${label}`, 256, 56);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Iconic red-and-white striped supermarket parking curb texture.
+ */
+export function getParkingCurbTexture(): THREE.CanvasTexture {
+  const key = 'parking_curb';
+  if (textureCache.has(key)) return textureCache.get(key)!;
+  const [canvas, ctx] = makeCanvas(256, 64);
+  const seg = 64;
+  for (let i = 0; i < 4; i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#ef4444' : '#ffffff';
+    ctx.fillRect(i * seg, 0, seg, 64);
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.08)';
+  ctx.fillRect(0, 50, 256, 14);
+  return finalizeTexture(key, canvas, 6, 1);
+}
+
+/**
+ * Clean dark-gray asphalt street texture with crisp white dashed lane dividers.
+ */
+export function getRoadTexture(): THREE.CanvasTexture {
+  const key = 'asphalt_road';
+  if (textureCache.has(key)) return textureCache.get(key)!;
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle asphalt grain
+  for (let i = 0; i < 240; i++) {
+    const x = (i * 73) % 256;
+    const y = (i * 131) % 256;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.08)';
+    ctx.fillRect(x, y, 3, 3);
+  }
+
+  // Crisp white dashed center line
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.85)';
+  ctx.fillRect(28, 120, 92, 16);
+  ctx.fillRect(156, 120, 92, 16);
+
+  return finalizeTexture(key, canvas, 5, 1);
+}
+

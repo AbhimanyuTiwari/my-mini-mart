@@ -477,6 +477,16 @@ export class UIManager {
     this.modalLayer.innerHTML = '';
   }
 
+  public handleBackAction(): boolean {
+    if (!this.activeModal) return false;
+    if (this.activeModal === 'ad_sim' || this.activeModal === 'offline') {
+      return true;
+    }
+    audio.playClick();
+    this.closeModal();
+    return true;
+  }
+
   public refreshOpenModal(): void {
     if (this.activeModal && this.activeModal !== 'ad_sim') {
       this.renderModal();
