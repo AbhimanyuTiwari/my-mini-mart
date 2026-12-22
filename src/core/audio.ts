@@ -3,16 +3,31 @@
  * Zero external audio files required — ultra-fast load, zero copyright risk!
  * Generates warm toy-box marimba background music + juicy tactile SFX.
  */
-class AudioService {
+export class AudioService {
   private ctx: AudioContext | null = null;
   private musicTimer: number | null = null;
   private musicStep = 0;
   public musicEnabled = true;
   public sfxEnabled = true;
   private feverMode = false;
+  private paused = false;
+  private unlocked = false;
+
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  public isMusicLoopRunning(): boolean {
+    return this.musicTimer !== null;
+  }
+
+  private isDocumentHidden(): boolean {
+    return typeof document !== 'undefined' && document.hidden;
+  }
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
+    if (this.paused || this.isDocumentHidden()) return null;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
@@ -25,17 +40,38 @@ class AudioService {
   }
 
   unlock(): void {
+    this.unlocked = true;
+    if (this.paused || this.isDocumentHidden()) return;
     this.ensureContext();
     if (this.musicEnabled && !this.musicTimer) {
       this.startMusicLoop();
     }
   }
 
+  pause(): void {
+    this.paused = true;
+    this.stopMusicLoop();
+    if (this.ctx && this.ctx.state === 'running') {
+      this.ctx.suspend().catch(() => {});
+    }
+  }
+
+  resume(): void {
+    this.paused = false;
+    if (this.isDocumentHidden()) return;
+    if (this.unlocked && this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    if (this.unlocked && this.musicEnabled && !this.musicTimer) {
+      this.startMusicLoop();
+    }
+  }
+
   setMusicEnabled(enabled: boolean): void {
     this.musicEnabled = enabled;
-    if (enabled) {
+    if (enabled && this.unlocked && !this.paused && !this.isDocumentHidden()) {
       this.startMusicLoop();
-    } else {
+    } else if (!enabled) {
       this.stopMusicLoop();
     }
   }
@@ -47,7 +83,7 @@ class AudioService {
   setFeverMode(active: boolean): void {
     if (this.feverMode === active) return;
     this.feverMode = active;
-    if (this.musicEnabled) {
+    if (this.musicEnabled && this.unlocked && !this.paused && !this.isDocumentHidden()) {
       this.stopMusicLoop();
       this.startMusicLoop();
     }
@@ -55,7 +91,7 @@ class AudioService {
 
   private startMusicLoop(): void {
     this.stopMusicLoop();
-    if (!this.musicEnabled || typeof window === 'undefined') return;
+    if (!this.musicEnabled || !this.unlocked || this.paused || this.isDocumentHidden() || typeof window === 'undefined') return;
     // Cheerful major pentatonic marimba progression (C - F - G - Am)
     const melody = [
       523.25, 659.25, 783.99, 659.25,
@@ -67,7 +103,7 @@ class AudioService {
     const interval = this.feverMode ? 175 : 270;
 
     this.musicTimer = window.setInterval(() => {
-      if (!this.musicEnabled || !this.ctx || this.ctx.state !== 'running') return;
+      if (this.paused || this.isDocumentHidden() || !this.musicEnabled || !this.ctx || this.ctx.state !== 'running') return;
       const now = this.ctx.currentTime;
       const note = melody[this.musicStep % melody.length];
       this.playTone(note * (this.feverMode ? 1.122 : 1.0), 0.14, 'triangle', 0.032, now);
@@ -97,6 +133,7 @@ class AudioService {
     startTime?: number,
     endFreq?: number
   ): void {
+    if (this.paused || this.isDocumentHidden()) return;
     const ctx = this.ctx;
     if (!ctx) return;
     const t = startTime ?? ctx.currentTime;

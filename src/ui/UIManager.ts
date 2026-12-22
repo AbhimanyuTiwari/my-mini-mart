@@ -70,6 +70,13 @@ export class UIManager {
   private elDotQuests!: HTMLElement;
   private elDotDaily!: HTMLElement;
 
+  // Floating joystick state
+  private resetJoystickFn: () => void = () => {};
+  // Flicker-free world-projected DOM element caches
+  private badgeEls = new Map<string, { el: HTMLElement; html: string }>();
+  private labelEls = new Map<string, HTMLElement>();
+  private offlineClaiming = false;
+
   constructor(engine: GameEngine) {
     this.engine = engine;
     this.hudLayer = document.getElementById('hud-layer')!;
@@ -196,51 +203,150 @@ export class UIManager {
     });
   }
 
+  public resetJoystick(): void {
+    this.resetJoystickFn();
+  }
+
   private buildJoystick(): void {
     const zone = document.getElementById('joystick-zone')!;
     const knob = document.getElementById('joystick-knob')!;
+    const canvasContainer = document.getElementById('canvas-container')!;
+    const splash = document.getElementById('splash-overlay')!;
+
     let activeId: number | null = null;
-    const maxRadius = 36;
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let isDragging = false;
+    let captureTarget: HTMLElement | null = null;
+    const maxRadius = 48;
+
+    const placeZone = (cx: number, cy: number) => {
+      const margin = 58;
+      const x = Math.max(margin, Math.min(window.innerWidth - margin, cx));
+      const y = Math.max(margin, Math.min(window.innerHeight - margin, cy));
+      zone.style.left = `${x}px`;
+      zone.style.top = `${y}px`;
+      zone.style.bottom = 'auto';
+      return { x, y };
+    };
 
     const reset = () => {
+      if (captureTarget && activeId !== null) {
+        try {
+          if (captureTarget.hasPointerCapture(activeId)) {
+            captureTarget.releasePointerCapture(activeId);
+          }
+        } catch {
+          // Ignore browsers rejecting release after cancel
+        }
+      }
       activeId = null;
-      knob.style.transform = 'translate(0px, 0px)';
+      captureTarget = null;
+      isDragging = false;
+      zone.classList.remove('active');
+      zone.style.left = '';
+      zone.style.top = '';
+      zone.style.bottom = '';
+      knob.style.transform = 'translate3d(0px, 0px, 0px)';
       this.engine.setJoystickVector(0, 0);
     };
+    this.resetJoystickFn = reset;
 
-    const handleMove = (clientX: number, clientY: number) => {
-      const rect = zone.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      let dx = clientX - cx;
-      let dy = clientY - cy;
-      const dist = Math.hypot(dx, dy);
-      if (dist > maxRadius) {
-        dx = (dx / dist) * maxRadius;
-        dy = (dy / dist) * maxRadius;
+    const updateStick = (clientX: number, clientY: number) => {
+      let dx = clientX - startX;
+      let dy = clientY - startY;
+      let dist = Math.hypot(dx, dy);
+
+      if (!isDragging && dist > 6) {
+        isDragging = true;
       }
-      knob.style.transform = `translate(${dx}px, ${dy}px)`;
-      this.engine.setJoystickVector(dx / maxRadius, dy / maxRadius);
+      if (!isDragging) return;
+
+      // Smoothly pull floating anchor when dragging far for instant reversals
+      if (dist > maxRadius * 1.4) {
+        const pull = dist - maxRadius * 1.4;
+        const nextAnchor = placeZone(
+          startX + (dx / dist) * pull,
+          startY + (dy / dist) * pull
+        );
+        startX = nextAnchor.x;
+        startY = nextAnchor.y;
+        dx = clientX - startX;
+        dy = clientY - startY;
+        dist = Math.hypot(dx, dy);
+      }
+
+      let kx = dx;
+      let ky = dy;
+      if (dist > maxRadius) {
+        kx = (dx / dist) * maxRadius;
+        ky = (dy / dist) * maxRadius;
+      }
+      knob.style.transform = `translate3d(${kx.toFixed(1)}px, ${ky.toFixed(1)}px, 0px)`;
+      this.engine.setJoystickVector(kx / maxRadius, ky / maxRadius);
     };
 
-    zone.addEventListener('pointerdown', (e) => {
+    const onDown = (e: PointerEvent, fromRestingZone: boolean) => {
+      if (activeId !== null) return;
+      if (!splash.classList.contains('hidden')) return;
+      if (this.activeModal !== null) return;
       e.stopPropagation();
+
       activeId = e.pointerId;
-      zone.setPointerCapture(e.pointerId);
-      handleMove(e.clientX, e.clientY);
-    });
+      startTime = performance.now();
+      isDragging = fromRestingZone;
 
-    zone.addEventListener('pointermove', (e) => {
+      const anchor = fromRestingZone
+        ? (() => {
+            const r = zone.getBoundingClientRect();
+            return placeZone(r.left + r.width / 2, r.top + r.height / 2);
+          })()
+        : placeZone(e.clientX, e.clientY);
+
+      startX = anchor.x;
+      startY = anchor.y;
+      zone.classList.add('active');
+
+      const target = e.currentTarget as HTMLElement;
+      captureTarget = target;
+      try {
+        target.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture is unavailable
+      }
+      if (fromRestingZone) {
+        updateStick(e.clientX, e.clientY);
+      }
+    };
+
+    const onMove = (e: PointerEvent) => {
       if (activeId !== e.pointerId) return;
       e.stopPropagation();
-      handleMove(e.clientX, e.clientY);
-    });
+      updateStick(e.clientX, e.clientY);
+    };
 
-    zone.addEventListener('pointerup', (e) => {
+    const onUp = (e: PointerEvent) => {
       if (activeId !== e.pointerId) return;
+      e.stopPropagation();
+      const wasTap = !isDragging && performance.now() - startTime < 280;
+      const tapX = e.clientX;
+      const tapY = e.clientY;
       reset();
-    });
+      if (wasTap) {
+        this.engine.setTapTargetFromClientPos(tapX, tapY);
+      }
+    };
+
+    zone.addEventListener('pointerdown', (e) => onDown(e, true));
+    zone.addEventListener('pointermove', onMove);
+    zone.addEventListener('pointerup', onUp);
     zone.addEventListener('pointercancel', reset);
+
+    canvasContainer.addEventListener('pointerdown', (e) => onDown(e, false));
+    canvasContainer.addEventListener('pointermove', onMove);
+    canvasContainer.addEventListener('pointerup', onUp);
+    canvasContainer.addEventListener('pointercancel', reset);
   }
 
   public updateHUD(hud: HUDStateSnapshot): void {
@@ -273,21 +379,56 @@ export class UIManager {
   }
 
   public renderWorldLayer(
-    labels: { x: number; y: number; text: string; color: string; opacity: number; scale: number; big?: boolean }[],
+    labels: { id: string; x: number; y: number; text: string; color: string; opacity: number; scale: number; big?: boolean }[],
     badges: { key: string; x: number; y: number; html: string; kind: string }[]
   ): void {
-    const parts: string[] = [];
+    // Diff badges by key to preserve CSS animations and eliminate 60fps DOM thrashing
+    const seenBadges = new Set<string>();
     for (const b of badges) {
-      parts.push(
-        `<div class="world-badge" style="left:${b.x.toFixed(1)}px;top:${b.y.toFixed(1)}px">${b.html}</div>`
-      );
+      seenBadges.add(b.key);
+      let entry = this.badgeEls.get(b.key);
+      if (!entry) {
+        const el = document.createElement('div');
+        el.className = 'world-badge';
+        el.innerHTML = b.html;
+        this.worldLayer.appendChild(el);
+        entry = { el, html: b.html };
+        this.badgeEls.set(b.key, entry);
+      } else if (entry.html !== b.html) {
+        entry.el.innerHTML = b.html;
+        entry.html = b.html;
+      }
+      entry.el.style.transform = `translate3d(${b.x.toFixed(1)}px, ${b.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
     }
+    for (const [key, entry] of this.badgeEls.entries()) {
+      if (!seenBadges.has(key)) {
+        entry.el.remove();
+        this.badgeEls.delete(key);
+      }
+    }
+
+    // Diff floating labels by id
+    const seenLabels = new Set<string>();
     for (const l of labels) {
-      parts.push(
-        `<div class="world-float ${l.big ? 'big' : ''}" style="left:${l.x.toFixed(1)}px;top:${l.y.toFixed(1)}px;color:${l.color};opacity:${l.opacity.toFixed(2)};transform:translate(-50%,-50%) scale(${l.scale.toFixed(2)})">${l.text}</div>`
-      );
+      seenLabels.add(l.id);
+      let el = this.labelEls.get(l.id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = `world-float ${l.big ? 'big' : ''}`;
+        el.textContent = l.text;
+        el.style.color = l.color;
+        this.worldLayer.appendChild(el);
+        this.labelEls.set(l.id, el);
+      }
+      el.style.opacity = l.opacity.toFixed(2);
+      el.style.transform = `translate3d(${l.x.toFixed(1)}px, ${l.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${l.scale.toFixed(2)})`;
     }
-    this.worldLayer.innerHTML = parts.join('');
+    for (const [id, el] of this.labelEls.entries()) {
+      if (!seenLabels.has(id)) {
+        el.remove();
+        this.labelEls.delete(id);
+      }
+    }
   }
 
   public showToast(message: string, tone: 'success' | 'gold' | 'info' | 'warn' = 'info'): void {
@@ -308,6 +449,7 @@ export class UIManager {
   }
 
   public openModal(kind: ModalKind): void {
+    this.resetJoystick();
     this.activeModal = kind;
     if (!kind) {
       this.modalLayer.classList.remove('open');
@@ -340,7 +482,10 @@ export class UIManager {
       daily_double: '2x Daily Reward',
     };
     const ok = await ads.showRewarded(this.engine.getSave(), placement, labels[placement]);
-    if (!ok) return;
+    if (!ok) {
+      this.showToast('Ad not ready yet — try again shortly!', 'info');
+      return;
+    }
     if (placement === 'double_cash') this.engine.activateDoubleCashBoost();
     if (placement === 'turbo_speed') this.engine.activateTurboSpeedBoost();
     if (placement === 'instant_restock') this.engine.instantRestockAll();
@@ -755,9 +900,16 @@ export class UIManager {
       if (this.engine.claimDailyReward(false)) this.renderModal();
     });
 
-    document.getElementById('btn-daily-double')?.addEventListener('click', async () => {
+    document.getElementById('btn-daily-double')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      btn.disabled = true;
       const ok = await ads.showRewarded(save, 'daily_double', '2x Daily Login Reward');
-      if (ok) this.engine.claimDailyReward(true);
+      if (ok) {
+        this.engine.claimDailyReward(true);
+      } else {
+        this.showToast('Ad not ready yet — try again shortly!', 'info');
+      }
+      this.renderModal();
     });
 
     this.modalLayer.querySelectorAll('[data-modal-boost]').forEach((el) => {
@@ -796,25 +948,35 @@ export class UIManager {
     });
 
     document.getElementById('btn-offline-claim')?.addEventListener('click', () => {
-      if (!this.offlineData) return;
-      save.cash += this.offlineData.amount;
-      save.stats.lifetimeCash += this.offlineData.amount;
+      if (!this.offlineData || this.offlineClaiming) return;
+      this.offlineClaiming = true;
+      const amt = this.offlineData.amount;
+      save.cash += amt;
+      save.stats.lifetimeCash += amt;
       persistSave(save);
-      this.showToast(`Claimed ${formatMoney(this.offlineData.amount)}!`, 'success');
+      this.engine.emitHudNow();
+      this.showToast(`Claimed ${formatMoney(amt)}!`, 'success');
       this.offlineData = null;
+      this.offlineClaiming = false;
       this.closeModal();
     });
 
-    document.getElementById('btn-offline-double')?.addEventListener('click', async () => {
-      if (!this.offlineData) return;
+    document.getElementById('btn-offline-double')?.addEventListener('click', async (e) => {
+      if (!this.offlineData || this.offlineClaiming) return;
+      this.offlineClaiming = true;
+      const btn = e.currentTarget as HTMLButtonElement;
+      btn.disabled = true;
       const amt = this.offlineData.amount;
       const ok = await ads.showRewarded(save, 'offline_double', '2x Offline Idle Earnings');
       const finalAmt = ok ? amt * 2 : amt;
       save.cash += finalAmt;
       save.stats.lifetimeCash += finalAmt;
       persistSave(save);
-      this.showToast(`Claimed ${formatMoney(finalAmt)}!`, 'gold');
+      this.engine.emitHudNow();
+      this.showToast(`Claimed ${formatMoney(finalAmt)}!`, ok ? 'gold' : 'success');
       this.offlineData = null;
+      this.offlineClaiming = false;
+      this.closeModal();
     });
 
     if (this.activeModal === 'ad_sim' && this.activeAdReq) {

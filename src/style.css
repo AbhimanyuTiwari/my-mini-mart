@@ -41,6 +41,12 @@ body,
   position: fixed;
   inset: 0;
   z-index: 1;
+  touch-action: none;
+}
+
+#canvas-container canvas {
+  display: block;
+  touch-action: none;
 }
 
 #world-layer {
@@ -77,7 +83,7 @@ body,
 
 #toast-layer {
   position: fixed;
-  top: max(76px, calc(env(safe-area-inset-top) + 68px));
+  top: max(102px, calc(env(safe-area-inset-top) + 94px));
   left: 50%;
   transform: translateX(-50%);
   z-index: 50;
@@ -99,7 +105,7 @@ body,
   padding: 20px;
   background:
     linear-gradient(180deg, rgba(16, 42, 30, 0.24) 0%, rgba(16, 42, 30, 0.45) 100%),
-    url('/splash-bg.jpg') center bottom / cover no-repeat;
+    url('../splash-bg.jpg') center bottom / cover no-repeat;
   transition: opacity 0.35s ease, visibility 0.35s ease;
 }
 
@@ -185,6 +191,8 @@ body,
 /* World-projected floating badges & popups */
 .world-float {
   position: absolute;
+  left: 0;
+  top: 0;
   transform: translate(-50%, -50%);
   font-family: 'Fredoka', sans-serif;
   font-weight: 700;
@@ -201,6 +209,8 @@ body,
 
 .world-badge {
   position: absolute;
+  left: 0;
+  top: 0;
   transform: translate(-50%, -50%);
   will-change: transform;
 }
@@ -469,21 +479,30 @@ body,
   border: 1.5px solid #fff;
 }
 
-/* Virtual Joystick */
+/* Virtual Floating Joystick */
 .joystick-zone {
-  position: absolute;
+  position: fixed;
   left: 16px;
   bottom: max(92px, calc(env(safe-area-inset-bottom) + 84px));
   width: 112px;
   height: 112px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.22);
   border: 3px solid rgba(255, 255, 255, 0.58);
   pointer-events: auto;
+  touch-action: none;
   display: flex;
   align-items: center;
   justify-content: center;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+  opacity: 0.42;
+  transition: opacity 0.14s ease;
+}
+
+.joystick-zone.active {
+  transform: translate(-50%, -50%);
+  opacity: 0.92;
+  z-index: 15;
 }
 
 .joystick-knob {
@@ -493,8 +512,9 @@ body,
   background: linear-gradient(180deg, #ffffff 0%, #fef3c7 100%);
   border: 3px solid #16a34a;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.28);
-  transform: translate(0px, 0px);
+  transform: translate3d(0px, 0px, 0px);
   pointer-events: none;
+  will-change: transform;
 }
 
 /* Bottom Navigation Dock */
@@ -503,36 +523,40 @@ body,
   left: 50%;
   transform: translateX(-50%);
   bottom: max(10px, env(safe-area-inset-bottom));
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 10px;
-  border-radius: 26px;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 24px;
   background: rgba(255, 251, 240, 0.94);
   border: 3px solid #fff;
   box-shadow: 0 10px 26px rgba(15, 22, 16, 0.3);
   pointer-events: auto;
-  max-width: calc(100vw - 16px);
-  overflow-x: auto;
+  width: calc(100vw - 16px);
+  max-width: 440px;
+  overflow: visible;
 }
 
 .dock-btn {
   position: relative;
-  min-width: 56px;
-  padding: 7px 8px 6px;
+  min-width: 0;
+  padding: 6px 2px 5px;
   border: none;
-  border-radius: 18px;
+  border-radius: 16px;
   background: #fef3d6;
   color: var(--ink);
   font-family: 'Fredoka', sans-serif;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 2px;
   transition: transform 0.12s ease, background 0.12s ease;
+  white-space: nowrap;
 }
 
 .dock-btn .ico {
@@ -866,5 +890,94 @@ body,
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 480px) {
+  .hud-top {
+    left: 6px;
+    right: 6px;
+    gap: 5px;
+  }
+
+  .hud-row {
+    gap: 4px;
+    flex-wrap: nowrap;
+  }
+
+  .hud-pills {
+    gap: 4px;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+
+  .pill {
+    padding: 4px 8px;
+    font-size: 12px;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  .pill-level {
+    padding: 4px 7px;
+    gap: 5px;
+  }
+
+  .xp-bar {
+    width: 34px;
+    height: 6px;
+  }
+
+  #hud-store {
+    font-size: 10px !important;
+    padding: 4px 7px !important;
+    max-width: 100px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .btn-icon {
+    width: 34px;
+    height: 34px;
+    font-size: 15px;
+    border-radius: 11px;
+    flex-shrink: 0;
+  }
+
+  .fever-wrap {
+    padding: 4px 8px;
+    font-size: 11px;
+    gap: 6px;
+  }
+
+  .fever-track {
+    min-width: 60px;
+  }
+
+  .carry-chip {
+    padding: 4px 8px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .boost-rail {
+    right: 6px;
+    gap: 6px;
+  }
+
+  .boost-btn {
+    width: 46px;
+    height: 46px;
+    border-radius: 14px;
+    font-size: 9px;
+  }
+
+  .boost-btn .emo {
+    font-size: 16px;
+  }
+
+  .ad-tag {
+    font-size: 8px;
+    padding: 0 4px;
   }
 }

@@ -20,7 +20,8 @@ const config: CapacitorConfig = {
     },
     StatusBar: {
       style: 'DARK',
-      overlaysWebView: true,
+      overlaysWebView: false,
+      backgroundColor: '#1b2e23',
     },
   },
 };

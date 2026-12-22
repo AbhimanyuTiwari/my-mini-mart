@@ -13,10 +13,28 @@ interface Particle {
 const sharedGeoBox = new THREE.BoxGeometry(0.18, 0.18, 0.18);
 const sharedGeoSphere = new THREE.SphereGeometry(0.11, 8, 8);
 const sharedGeoCoin = new THREE.CylinderGeometry(0.16, 0.16, 0.06, 10);
+const MAX_PARTICLES = 140;
 
 export class ParticleSystem {
   public readonly group = new THREE.Group();
   private particles: Particle[] = [];
+  private materialCache = new Map<string, THREE.MeshStandardMaterial>();
+
+  private getMaterial(color: string, shape: 'sphere' | 'box' | 'coin'): THREE.MeshStandardMaterial {
+    const key = `${shape}_${color}`;
+    let mat = this.materialCache.get(key);
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({
+        color,
+        roughness: shape === 'coin' ? 0.2 : 0.45,
+        metalness: shape === 'coin' ? 0.75 : 0.05,
+        emissive: shape === 'coin' ? '#b45309' : '#000000',
+        emissiveIntensity: shape === 'coin' ? 0.25 : 0,
+      });
+      this.materialCache.set(key, mat);
+    }
+    return mat;
+  }
 
   burst(
     pos: THREE.Vector3,
@@ -25,17 +43,15 @@ export class ParticleSystem {
     speed = 4.2,
     shape: 'sphere' | 'box' | 'coin' = 'sphere'
   ): void {
-    const mat = new THREE.MeshStandardMaterial({
-      color,
-      roughness: shape === 'coin' ? 0.2 : 0.45,
-      metalness: shape === 'coin' ? 0.75 : 0.05,
-      emissive: shape === 'coin' ? '#b45309' : '#000000',
-      emissiveIntensity: shape === 'coin' ? 0.25 : 0,
-    });
+    const mat = this.getMaterial(color, shape);
     const geo =
       shape === 'coin' ? sharedGeoCoin : shape === 'box' ? sharedGeoBox : sharedGeoSphere;
 
     for (let i = 0; i < count; i++) {
+      if (this.particles.length >= MAX_PARTICLES) {
+        const oldest = this.particles.shift();
+        if (oldest) this.group.remove(oldest.mesh);
+      }
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.copy(pos);
       const angle = (Math.PI * 2 * i) / count + Math.random() * 0.5;
@@ -60,6 +76,27 @@ export class ParticleSystem {
         scaleStart: 0.8 + Math.random() * 0.6,
       });
     }
+  }
+
+  stepDust(pos: THREE.Vector3): void {
+    if (this.particles.length >= MAX_PARTICLES) return;
+    const mat = this.getMaterial('#efe5d0', 'sphere');
+    const mesh = new THREE.Mesh(sharedGeoSphere, mat);
+    mesh.position.set(
+      pos.x + (Math.random() - 0.5) * 0.28,
+      0.08,
+      pos.z + (Math.random() - 0.5) * 0.28
+    );
+    this.group.add(mesh);
+    this.particles.push({
+      mesh,
+      vel: new THREE.Vector3((Math.random() - 0.5) * 0.9, 0.7 + Math.random() * 0.5, (Math.random() - 0.5) * 0.9),
+      life: 0,
+      maxLife: 0.28 + Math.random() * 0.14,
+      gravity: 1.5,
+      spin: new THREE.Vector3(0, 0, 0),
+      scaleStart: 0.75 + Math.random() * 0.35,
+    });
   }
 
   confetti(pos: THREE.Vector3, count = 20): void {

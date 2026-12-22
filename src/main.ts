@@ -14,7 +14,8 @@ async function initNativeChrome(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
     await StatusBar.setStyle({ style: Style.Dark });
-    await StatusBar.setOverlaysWebView({ overlay: true });
+    await StatusBar.setOverlaysWebView({ overlay: false });
+    await StatusBar.setBackgroundColor({ color: '#1b2e23' });
     await SplashScreen.hide();
   } catch {
     // Ignore on emulators without plugin support
@@ -62,17 +63,37 @@ function boot(): void {
     }
   });
 
-  // Expose lightweight debug handle for automated checks
+  const setAppPaused = (paused: boolean): void => {
+    if (paused) {
+      audio.pause();
+      engine.pause();
+      ui?.resetJoystick();
+      persistSave(engine.getSave());
+    } else if (!document.hidden) {
+      engine.resume();
+      audio.resume();
+    }
+  };
+
+  // Expose lightweight debug & native lifecycle handle
   (window as unknown as Record<string, unknown>).__FRESHCART__ = {
     engine,
     ui,
+    setAppPaused,
   };
 
-  // Persist cleanly on exit / tab switch
-  window.addEventListener('visibilitychange', () => {
-    if (document.hidden) persistSave(engine.getSave());
+  // Pause audio/engine cleanly on lock screen, app switch, or tab background
+  document.addEventListener('visibilitychange', () => setAppPaused(document.hidden));
+  document.addEventListener('pause', () => setAppPaused(true));
+  document.addEventListener('resume', () => setAppPaused(false));
+  window.addEventListener('blur', () => setAppPaused(true));
+  window.addEventListener('focus', () => {
+    if (!document.hidden) setAppPaused(false);
   });
-  window.addEventListener('pagehide', () => persistSave(engine.getSave()));
+  window.addEventListener('pagehide', () => setAppPaused(true));
+  window.addEventListener('pageshow', () => {
+    if (!document.hidden) setAppPaused(false);
+  });
 }
 
 boot();

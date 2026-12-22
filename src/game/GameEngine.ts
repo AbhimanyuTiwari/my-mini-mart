@@ -42,15 +42,30 @@ import { persistSave } from '../core/storage';
 import { CharacterRig, createCharacter, createProductMesh } from './models';
 import { ParticleSystem } from './particles';
 import {
+  AABBCollider,
+  CircleCollider,
+  distanceToAABB,
+  resolveCharacterSeparation,
+  resolveWorldCollisions,
+  sanitizeTargetPoint,
+  Vec2,
+} from './physics';
+import {
   BuiltWorld,
   buildMarketWorld,
   CASH_PILE_POS,
   CHECKOUT_POS,
   CHECKOUT_QUEUE_START,
   DELIVERY_POS,
+  getCheckoutCollider,
+  getDeliveryVanCollider,
+  getProducerCollider,
+  getShelfCollider,
+  getWorldColliders,
   PLAYER_SPAWN_POS,
   STATION_LAYOUTS,
   STORE_ENTRANCE_POS,
+  WORLD_BOUNDS,
 } from './worldBuilder';
 
 interface FloatingLabelItem {
@@ -79,7 +94,9 @@ interface CustomerEntity {
   wantQty: number;
   gotQty: number;
   browseTimer: number;
+  queuedAt: number;
   targetPos: THREE.Vector3;
+  facing: number;
   carriedMeshes: THREE.Object3D[];
 }
 
@@ -93,13 +110,14 @@ interface WorkerEntity {
   actionCooldown: number;
   state: 'idle' | 'to_producer' | 'to_shelf' | 'to_checkout';
   targetProduct: ProductId | null;
+  facing: number;
 }
 
 export interface EngineCallbacks {
   onHudUpdate: (snapshot: HUDStateSnapshot) => void;
   onToast: (message: string, tone?: 'success' | 'gold' | 'info' | 'warn') => void;
   onFloatingLabels: (
-    labels: { x: number; y: number; text: string; color: string; opacity: number; scale: number; big?: boolean }[],
+    labels: { id: string; x: number; y: number; text: string; color: string; opacity: number; scale: number; big?: boolean }[],
     badges: { key: string; x: number; y: number; html: string; kind: WorldBadge['kind'] }[]
   ) => void;
   onLevelUp: (level: number, gems: number) => void;
@@ -107,6 +125,25 @@ export interface EngineCallbacks {
 }
 
 const CUSTOMER_SHIRTS = ['#ef4444', '#3b82f6', '#a855f7', '#ec4899', '#14b8a6', '#f97316', '#eab308'];
+const PLAYER_RADIUS = 0.44;
+const NPC_RADIUS = 0.38;
+
+const sharedBillGeo = new THREE.BoxGeometry(0.56, 0.14, 0.3);
+const sharedBandGeo = new THREE.BoxGeometry(0.14, 0.15, 0.32);
+const sharedBillMat = new THREE.MeshStandardMaterial({
+  color: '#22c55e',
+  roughness: 0.35,
+  emissive: '#15803d',
+  emissiveIntensity: 0.22,
+});
+const sharedBandMat = new THREE.MeshStandardMaterial({ color: '#fef08a', roughness: 0.4 });
+
+function normalizeAngleDiff(target: number, current: number): number {
+  let diff = target - current;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
+}
 
 export class GameEngine {
   private container: HTMLElement;
@@ -150,8 +187,18 @@ export class GameEngine {
   private inputMove = new THREE.Vector2(0, 0);
   private keysPressed = new Set<string>();
   private pointerTarget: THREE.Vector3 | null = null;
+  private pointerStuckTimer = 0;
+  private lastPointerDist = Infinity;
+  private tapMarker!: THREE.Mesh;
   private raycaster = new THREE.Raycaster();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+  private colliders: { aabbs: AABBCollider[]; circles: CircleCollider[] } = {
+    aabbs: [],
+    circles: [],
+  };
+  private camLookTarget = new THREE.Vector3();
+  private stepDustTimer = 0;
 
   private floatingLabels: FloatingLabelItem[] = [];
   private cashWindow: { t: number; amount: number }[] = [];
@@ -164,6 +211,7 @@ export class GameEngine {
   private fpsSamples = 0;
   private fpsAccum = 0;
   private currentFps = 60;
+  private paused = false;
   private disposed = false;
 
   constructor(container: HTMLElement, save: GameSaveData, callbacks: EngineCallbacks) {
@@ -178,9 +226,8 @@ export class GameEngine {
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.5, 110);
-    this.camera.position.set(1.5, 18.5, 17.5);
-    this.camera.lookAt(0.5, 0, 1.5);
+    this.camera = new THREE.PerspectiveCamera(48, w / h, 0.5, 110);
+    this.updateCameraProjection();
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -193,6 +240,22 @@ export class GameEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     container.appendChild(this.renderer.domElement);
+
+    // Subtle ground tap indicator ring
+    this.tapMarker = new THREE.Mesh(
+      new THREE.RingGeometry(0.32, 0.46, 20),
+      new THREE.MeshBasicMaterial({
+        color: '#22c55e',
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    this.tapMarker.rotation.x = -Math.PI / 2;
+    this.tapMarker.position.y = 0.03;
+    this.tapMarker.visible = false;
+    this.scene.add(this.tapMarker);
 
     // Warm sunlit three-point Toy-Box lighting
     this.hemiLight = new THREE.HemisphereLight('#fff8e7', '#6a8e5e', 0.92);
@@ -221,15 +284,51 @@ export class GameEngine {
 
     this.createPlayer();
     this.rebuildWorld();
+    this.updateCamera(0, true);
     this.bindEvents();
     this.start();
+  }
+
+  private computeCameraLayout(): { fov: number; height: number; back: number; lookZBias: number } {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    const aspect = Math.max(0.4, w / h);
+    if (aspect < 0.85) {
+      const height = THREE.MathUtils.clamp((16.8 / Math.max(0.46, aspect)) * 0.48, 14.5, 19.5);
+      return {
+        fov: 52,
+        height,
+        back: height * 0.87,
+        lookZBias: 0.45,
+      };
+    }
+    return {
+      fov: 44,
+      height: 16.5,
+      back: 14.8,
+      lookZBias: 0.2,
+    };
+  }
+
+  private updateCameraProjection(): void {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    const layout = this.computeCameraLayout();
+    this.camera.fov = layout.fov;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private refreshColliders(): void {
+    const storeData = this.save.stores[this.save.activeStore];
+    this.colliders = getWorldColliders(storeData.unlockedStations);
   }
 
   private createPlayer(): void {
     this.playerRig = createCharacter({
       shirtColor: '#fffbeb',
       apronColor: '#16a34a',
-      hatColor: '#16a34a',
+      hatColor: '#ef4444',
       isPlayer: true,
       scale: 1.06,
     });
@@ -243,7 +342,7 @@ export class GameEngine {
     }
     const store = STORES[this.save.activeStore];
     this.scene.background = new THREE.Color(store.skyTop);
-    this.scene.fog = new THREE.Fog(store.skyBottom, 26, 62);
+    this.scene.fog = new THREE.Fog(store.skyBottom, 28, 66);
 
     this.world = buildMarketWorld(this.save.activeStore, this.save.activeDecor);
     this.scene.add(this.world.root);
@@ -259,6 +358,16 @@ export class GameEngine {
     for (const pid of PRODUCT_ORDER) {
       this.produceTimers.set(pid, 0);
     }
+
+    this.refreshColliders();
+    resolveWorldCollisions(
+      this.playerPos,
+      PLAYER_RADIUS,
+      this.colliders.aabbs,
+      this.colliders.circles,
+      WORLD_BOUNDS
+    );
+    this.playerRig.group.position.copy(this.playerPos);
 
     this.syncWorkerEntities();
     this.syncStationVisuals();
@@ -282,6 +391,7 @@ export class GameEngine {
     if (this.workers.length !== desired.length) {
       for (const w of this.workers) this.scene.remove(w.rig.group);
       this.workers = [];
+      let cashierIdx = 0;
       desired.forEach((role, idx) => {
         const def = WORKERS[role];
         const rig = createCharacter({
@@ -291,10 +401,15 @@ export class GameEngine {
           isVip: role === 'manager',
           scale: 0.98,
         });
-        const spawn =
-          role === 'cashier'
-            ? new THREE.Vector3(CHECKOUT_POS.x, 0, CHECKOUT_POS.z - 1.5)
-            : new THREE.Vector3(-2 + (idx % 3) * 1.8, 0, 2.5 - Math.floor(idx / 3) * 1.5);
+        let spawn: THREE.Vector3;
+        if (role === 'cashier') {
+          const offsetX = cashierIdx === 0 ? -0.55 : 0.55;
+          cashierIdx += 1;
+          spawn = new THREE.Vector3(CHECKOUT_POS.x + offsetX, 0, CHECKOUT_POS.z - 1.35);
+        } else {
+          spawn = new THREE.Vector3(0.4 + (idx % 3) * 1.4, 0, 2.8 + Math.floor(idx / 3) * 1.2);
+        }
+        resolveWorldCollisions(spawn, NPC_RADIUS, this.colliders.aabbs, this.colliders.circles, WORLD_BOUNDS);
         rig.group.position.copy(spawn);
         this.scene.add(rig.group);
         this.workers.push({
@@ -307,6 +422,7 @@ export class GameEngine {
           actionCooldown: 0,
           state: 'idle',
           targetProduct: null,
+          facing: 0,
         });
       });
     }
@@ -316,19 +432,22 @@ export class GameEngine {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
-    this.renderer.domElement.addEventListener('pointerdown', this.handleCanvasTap);
   }
 
   private handleResize = (): void => {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.updateCameraProjection();
     this.renderer.setSize(w, h);
+    this.updateCamera(0, true);
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
-    this.keysPressed.add(e.key.toLowerCase());
+    const k = e.key.toLowerCase();
+    if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+      this.pointerTarget = null;
+    }
+    this.keysPressed.add(k);
     audio.unlock();
   };
 
@@ -336,28 +455,64 @@ export class GameEngine {
     this.keysPressed.delete(e.key.toLowerCase());
   };
 
-  private handleCanvasTap = (e: PointerEvent): void => {
+  public setTapTargetFromClientPos(clientX: number, clientY: number): void {
+    if (this.paused || this.disposed) return;
     audio.unlock();
     const rect = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -((e.clientY - rect.top) / rect.height) * 2 + 1
+      ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1
     );
     this.raycaster.setFromCamera(ndc, this.camera);
     const hit = new THREE.Vector3();
     if (this.raycaster.ray.intersectPlane(this.groundPlane, hit)) {
-      hit.x = THREE.MathUtils.clamp(hit.x, -8.5, 8.8);
-      hit.z = THREE.MathUtils.clamp(hit.z, -7.2, 8.8);
-      this.pointerTarget = hit;
+      const safe = sanitizeTargetPoint(
+        { x: hit.x, z: hit.z },
+        PLAYER_RADIUS,
+        this.colliders.aabbs,
+        this.colliders.circles,
+        WORLD_BOUNDS
+      );
+      this.pointerTarget = new THREE.Vector3(safe.x, 0, safe.z);
+      this.pointerStuckTimer = 0;
+      this.lastPointerDist = this.playerPos.distanceTo(this.pointerTarget);
+      this.tapMarker.position.set(safe.x, 0.03, safe.z);
+      this.tapMarker.visible = true;
     }
-  };
+  }
 
   public setJoystickVector(dx: number, dy: number): void {
     this.inputMove.set(dx, dy);
     if (Math.hypot(dx, dy) > 0.08) {
       this.pointerTarget = null;
+      this.tapMarker.visible = false;
       audio.unlock();
     }
+  }
+
+  public pause(): void {
+    if (this.paused) return;
+    this.paused = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.inputMove.set(0, 0);
+    this.keysPressed.clear();
+    this.pointerTarget = null;
+    this.playerVel.set(0, 0, 0);
+    this.tapMarker.visible = false;
+  }
+
+  public resume(): void {
+    if (this.disposed || !this.paused) return;
+    this.paused = false;
+    this.lastTime = performance.now();
+    this.scheduleNextFrame();
+  }
+
+  public emitHudNow(): void {
+    this.emitHud();
   }
 
   public getSave(): GameSaveData {
@@ -372,12 +527,32 @@ export class GameEngine {
     return this.delivery;
   }
 
-  public replaceSave(next: GameSaveData): void {
-    this.save = next;
+  private resetRunState(): void {
     this.carriedCount = 0;
     this.carriedProduct = null;
     this.rebuildCarriedStack(this.playerRig, null, 0);
+    this.playerPos.copy(PLAYER_SPAWN_POS);
+    this.playerVel.set(0, 0, 0);
+    this.pointerTarget = null;
+    this.tapMarker.visible = false;
+    this.delivery = null;
+    this.deliverySpawnTimer = 10;
+    this.feverActive = false;
+    this.feverProgress = 0;
+    this.feverTimeLeft = 0;
+    this.comboCount = 0;
+    this.comboDecayTimer = 0;
+    audio.setFeverMode(false);
+    if (this.world) {
+      (this.world.feverFloorOverlay.material as THREE.MeshBasicMaterial).opacity = 0;
+    }
+  }
+
+  public replaceSave(next: GameSaveData): void {
+    this.save = next;
+    this.resetRunState();
     this.rebuildWorld();
+    this.updateCamera(0, true);
     this.emitHud();
     this.callbacks.onStateChange();
   }
@@ -437,11 +612,9 @@ export class GameEngine {
       haptics.success();
     }
     this.save.activeStore = storeId;
-    this.carriedCount = 0;
-    this.carriedProduct = null;
-    this.rebuildCarriedStack(this.playerRig, null, 0);
-    this.playerPos.copy(PLAYER_SPAWN_POS);
+    this.resetRunState();
     this.rebuildWorld();
+    this.updateCamera(0, true);
     persistSave(this.save);
     this.callbacks.onToast(`Welcome to ${def.name}!`, 'gold');
     this.emitHud();
@@ -580,10 +753,9 @@ export class GameEngine {
       workers: { cashier: 0, stocker: 0, harvester: 0, manager: 0 },
       cashPile: 0,
     };
-    this.carriedCount = 0;
-    this.carriedProduct = null;
-    this.rebuildCarriedStack(this.playerRig, null, 0);
+    this.resetRunState();
     this.rebuildWorld();
+    this.updateCamera(0, true);
     audio.playFeverStart();
     this.particles.confetti(this.playerPos.clone().add(new THREE.Vector3(0, 1.8, 0)), 32);
     this.callbacks.onToast(`Prestige! +${gain}★ permanent boost`, 'gold');
@@ -634,11 +806,18 @@ export class GameEngine {
 
   private start(): void {
     this.lastTime = performance.now();
+    this.scheduleNextFrame();
+  }
+
+  private scheduleNextFrame(): void {
     const loop = (now: number) => {
-      if (this.disposed) return;
+      if (this.disposed || this.paused) {
+        this.rafId = null;
+        return;
+      }
       const rawDt = (now - this.lastTime) / 1000;
       this.lastTime = now;
-      const dt = Math.min(rawDt, 0.05);
+      const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
 
       this.fpsAccum += rawDt;
       this.fpsSamples += 1;
@@ -711,75 +890,163 @@ export class GameEngine {
   private updatePlayer(dt: number): void {
     let mx = this.inputMove.x;
     let my = this.inputMove.y;
+    const joyMag = Math.hypot(mx, my);
+    if (joyMag < 0.08) {
+      mx = 0;
+      my = 0;
+    }
 
-    if (this.keysPressed.has('w') || this.keysPressed.has('arrowup')) my -= 1;
-    if (this.keysPressed.has('s') || this.keysPressed.has('arrowdown')) my += 1;
-    if (this.keysPressed.has('a') || this.keysPressed.has('arrowleft')) mx -= 1;
-    if (this.keysPressed.has('d') || this.keysPressed.has('arrowright')) mx += 1;
+    let kx = 0;
+    let kz = 0;
+    if (this.keysPressed.has('w') || this.keysPressed.has('arrowup')) kz -= 1;
+    if (this.keysPressed.has('s') || this.keysPressed.has('arrowdown')) kz += 1;
+    if (this.keysPressed.has('a') || this.keysPressed.has('arrowleft')) kx -= 1;
+    if (this.keysPressed.has('d') || this.keysPressed.has('arrowright')) kx += 1;
+    if (kx !== 0 || kz !== 0) {
+      const klen = Math.hypot(kx, kz);
+      mx = kx / klen;
+      my = kz / klen;
+    }
 
-    if (Math.hypot(mx, my) > 0.05) {
+    const rawMag = Math.hypot(mx, my);
+    let hasInput = rawMag > 0.08;
+    if (hasInput) {
       this.pointerTarget = null;
-      const len = Math.hypot(mx, my);
-      if (len > 1) {
-        mx /= len;
-        my /= len;
+      this.tapMarker.visible = false;
+      if (rawMag > 1) {
+        mx /= rawMag;
+        my /= rawMag;
       }
     } else if (this.pointerTarget) {
-      const to = this.pointerTarget.clone().sub(this.playerPos);
-      to.y = 0;
-      const dist = to.length();
-      if (dist > 0.35) {
-        mx = to.x / dist;
-        my = to.z / dist;
+      const dx = this.pointerTarget.x - this.playerPos.x;
+      const dz = this.pointerTarget.z - this.playerPos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.32) {
+        mx = dx / dist;
+        my = dz / dist;
+        hasInput = true;
+        // Stuck detection so tapping behind a stall never endlessly pushes
+        if (Math.abs(dist - this.lastPointerDist) < 0.04) {
+          this.pointerStuckTimer += dt;
+          if (this.pointerStuckTimer > 0.35) {
+            this.pointerTarget = null;
+            this.tapMarker.visible = false;
+            mx = 0;
+            my = 0;
+            hasInput = false;
+          }
+        } else {
+          this.pointerStuckTimer = 0;
+        }
+        this.lastPointerDist = dist;
       } else {
         this.pointerTarget = null;
+        this.tapMarker.visible = false;
       }
     }
 
-    const speed = getPlayerMoveSpeed(this.save) * (this.feverActive ? 1.18 : 1);
-    this.playerVel.set(mx * speed, 0, my * speed);
-    this.playerPos.addScaledVector(this.playerVel, dt);
-    this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x, -8.8, 8.8);
-    this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, -7.2, 9.0);
+    const maxSpeed = getPlayerMoveSpeed(this.save) * (this.feverActive ? 1.18 : 1);
+    const desiredVx = mx * maxSpeed;
+    const desiredVz = my * maxSpeed;
+    const accelRate = hasInput ? 22 : 16;
+    const lerpT = 1 - Math.exp(-accelRate * dt);
+    this.playerVel.x += (desiredVx - this.playerVel.x) * lerpT;
+    this.playerVel.z += (desiredVz - this.playerVel.z) * lerpT;
+    if (!hasInput && this.playerVel.lengthSq() < 0.04) {
+      this.playerVel.set(0, 0, 0);
+    }
 
-    const moving = Math.hypot(mx, my) > 0.08;
-    if (moving) {
+    const prevX = this.playerPos.x;
+    const prevZ = this.playerPos.z;
+    this.playerPos.x += this.playerVel.x * dt;
+    this.playerPos.z += this.playerVel.z * dt;
+
+    // Solid world collision with iterative wall sliding
+    resolveWorldCollisions(
+      this.playerPos,
+      PLAYER_RADIUS,
+      this.colliders.aabbs,
+      this.colliders.circles,
+      WORLD_BOUNDS
+    );
+
+    const movedX = this.playerPos.x - prevX;
+    const movedZ = this.playerPos.z - prevZ;
+    const actualSpeed = Math.hypot(movedX, movedZ) / Math.max(dt, 1e-4);
+
+    // Smooth shortest-angle facing from steering direction (or actual displacement)
+    if (hasInput && Math.hypot(mx, my) > 0.08) {
       const targetAngle = Math.atan2(mx, my);
-      let diff = targetAngle - this.playerFacing;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.playerFacing += diff * Math.min(1, dt * 14);
+      this.playerFacing += normalizeAngleDiff(targetAngle, this.playerFacing) * (1 - Math.exp(-16 * dt));
+    } else if (actualSpeed > 0.4) {
+      const targetAngle = Math.atan2(movedX, movedZ);
+      this.playerFacing += normalizeAngleDiff(targetAngle, this.playerFacing) * (1 - Math.exp(-14 * dt));
+    }
+
+    // Subtle footstep dust puffs when running fast
+    this.stepDustTimer -= dt;
+    if (actualSpeed > 3.5 && this.stepDustTimer <= 0) {
+      this.particles.stepDust(this.playerPos);
+      this.stepDustTimer = this.feverActive ? 0.14 : 0.2;
+    }
+
+    // Pulse tap indicator ring if active
+    if (this.tapMarker.visible) {
+      const pulse = 0.9 + Math.sin(this.animTime * 10) * 0.18;
+      this.tapMarker.scale.setScalar(pulse);
     }
 
     this.playerRig.group.position.copy(this.playerPos);
     this.playerRig.group.rotation.y = this.playerFacing;
-    this.animateCharacter(this.playerRig, moving, this.carriedCount > 0, dt);
+    this.animateCharacter(this.playerRig, actualSpeed, this.carriedCount > 0, dt);
   }
 
-  private animateCharacter(rig: CharacterRig, moving: boolean, carrying: boolean, _dt: number): void {
-    const t = this.animTime * (this.feverActive ? 14 : 11);
-    if (moving) {
-      rig.leftLeg.rotation.x = Math.sin(t) * 0.58;
-      rig.rightLeg.rotation.x = -Math.sin(t) * 0.58;
-      rig.body.position.y = Math.abs(Math.sin(t)) * 0.14;
-      rig.body.scale.set(1 + Math.sin(t * 2) * 0.04, 1 - Math.sin(t * 2) * 0.04, 1);
-    } else {
-      rig.leftLeg.rotation.x *= 0.8;
-      rig.rightLeg.rotation.x *= 0.8;
-      rig.body.position.y = Math.sin(this.animTime * 2.5) * 0.03;
-      rig.body.scale.set(1, 1, 1);
+  private animateCharacter(rig: CharacterRig, actualSpeed: number, carrying: boolean, dt: number): void {
+    const smoothFactor = 1 - Math.exp(-14 * dt);
+    rig.smoothSpeed += (actualSpeed - rig.smoothSpeed) * smoothFactor;
+    if (actualSpeed > 0.25) {
+      rig.walkPhase += actualSpeed * dt * 2.15;
     }
+
+    const stride = Math.min(1, rig.smoothSpeed / 6.5);
+    const wave = Math.sin(rig.walkPhase);
+    const cosWave = Math.cos(rig.walkPhase);
+
+    // Striding legs from hip pivot
+    rig.leftLegPivot.rotation.x = wave * 0.78 * stride;
+    rig.rightLegPivot.rotation.x = -wave * 0.78 * stride;
+
+    // Grounded vertical bounce + subtle idle breathing
+    const runBounce = Math.abs(wave) * 0.14 * stride;
+    const idleBreath = Math.sin(this.animTime * 2.8) * 0.025 * (1 - stride);
+    rig.body.position.y = runBounce + idleBreath;
+
+    // Forward run lean & cute waddle roll
+    rig.body.rotation.x = 0.12 * stride;
+    rig.body.rotation.z = cosWave * 0.055 * stride;
+
+    // Volume-preserving squash & stretch
+    const sy = 1 - Math.sin(rig.walkPhase * 2) * 0.045 * stride;
+    const sHoriz = 1 / Math.sqrt(Math.max(0.5, sy));
+    rig.body.scale.set(sHoriz, sy, sHoriz);
+
+    // Lively head bob & tilt
+    rig.headGroup.rotation.z = -cosWave * 0.04 * stride;
+    rig.headGroup.rotation.x = -0.06 * stride + Math.sin(this.animTime * 2.5) * 0.025;
+
+    // Shoulder-pivoted arms
     if (carrying) {
-      rig.leftArm.rotation.x = -1.15;
-      rig.rightArm.rotation.x = -1.15;
-      rig.stackAnchor.rotation.z = moving ? Math.sin(t * 0.5) * 0.08 : 0;
+      rig.leftArmPivot.rotation.x = -1.25;
+      rig.rightArmPivot.rotation.x = -1.25;
+      rig.stackAnchor.rotation.z = wave * 0.06 * stride;
     } else {
-      rig.leftArm.rotation.x = moving ? -Math.sin(t) * 0.45 : 0;
-      rig.rightArm.rotation.x = moving ? Math.sin(t) * 0.45 : 0;
+      rig.leftArmPivot.rotation.x = -wave * 0.62 * stride;
+      rig.rightArmPivot.rotation.x = wave * 0.62 * stride;
       rig.stackAnchor.rotation.z = 0;
     }
+
     if (rig.crown) {
-      rig.crown.rotation.y += 0.03;
+      rig.crown.rotation.y += dt * 1.8;
     }
   }
 
@@ -798,7 +1065,8 @@ export class GameEngine {
 
   private updateProducers(dt: number): void {
     const storeData = this.save.stores[this.save.activeStore];
-    const harvestMult = getHarvestSpeedMultiplier(this.save) * (this.feverActive ? 1.45 : 1);
+    const harvesterBonus = 1 + storeData.workers.harvester * 0.25;
+    const harvestMult = getHarvestSpeedMultiplier(this.save) * harvesterBonus * (this.feverActive ? 1.45 : 1);
 
     for (const pid of storeData.unlockedStations) {
       const maxReady = 6;
@@ -837,6 +1105,15 @@ export class GameEngine {
           storeData.unlockedStations.push(pid);
           storeData.producerCounts[pid] = 3;
           storeData.shelfCounts[pid] = 2;
+          this.refreshColliders();
+          resolveWorldCollisions(
+            this.playerPos,
+            PLAYER_RADIUS + 0.02,
+            this.colliders.aabbs,
+            this.colliders.circles,
+            WORLD_BOUNDS
+          );
+          this.playerRig.group.position.copy(this.playerPos);
           this.syncStationVisuals();
           audio.playUnlock();
           haptics.success();
@@ -849,11 +1126,15 @@ export class GameEngine {
         continue;
       }
 
-      // Harvest from producer
-      const harvestZone = new THREE.Vector3(layout.producerPos.x, 0, layout.producerPos.z + 1.5);
+      // Harvest from producer (check against collider edge or front ring)
+      const producerBox = getProducerCollider(pid, layout.producerPos);
+      const harvestZone = new THREE.Vector3(layout.producerPos.x, 0, layout.producerPos.z + 1.65);
+      const nearProducer =
+        distanceToAABB(this.playerPos, producerBox) < 1.25 ||
+        this.playerPos.distanceTo(harvestZone) < 1.85;
       if (
         this.harvestCooldown <= 0 &&
-        this.playerPos.distanceTo(harvestZone) < 1.85 &&
+        nearProducer &&
         storeData.producerCounts[pid] > 0 &&
         this.carriedCount < cap &&
         (this.carriedProduct === null || this.carriedProduct === pid)
@@ -876,10 +1157,11 @@ export class GameEngine {
         this.syncSingleStationItems(pid);
       }
 
-      // Stock shelf
+      // Stock shelf (check against shelf collider edge so player can stock cleanly from any side)
+      const shelfBox = getShelfCollider(pid, layout.shelfPos);
       if (
         this.stockCooldown <= 0 &&
-        this.playerPos.distanceTo(layout.shelfPos) < 1.95 &&
+        distanceToAABB(this.playerPos, shelfBox) < 1.15 &&
         this.carriedProduct === pid &&
         this.carriedCount > 0 &&
         storeData.shelfCounts[pid] < PRODUCTS[pid].shelfCapacity
@@ -904,8 +1186,12 @@ export class GameEngine {
     }
 
     // Checkout interaction (player stands behind register ring)
-    const checkoutZone = new THREE.Vector3(CHECKOUT_POS.x, 0, CHECKOUT_POS.z - 1.7);
-    if (this.checkoutCooldown <= 0 && this.playerPos.distanceTo(checkoutZone) < 2.0) {
+    const checkoutBox = getCheckoutCollider();
+    const checkoutZone = new THREE.Vector3(CHECKOUT_POS.x, 0, CHECKOUT_POS.z - 1.55);
+    if (
+      this.checkoutCooldown <= 0 &&
+      (this.playerPos.distanceTo(checkoutZone) < 2.0 || distanceToAABB(this.playerPos, checkoutBox) < 1.15)
+    ) {
       if (this.processNextCheckout()) {
         this.checkoutCooldown = 0.5;
       }
@@ -935,8 +1221,12 @@ export class GameEngine {
 
     // Delivery van dropoff
     if (this.delivery && this.carriedProduct === this.delivery.productId && this.carriedCount > 0) {
-      const deliveryZone = new THREE.Vector3(DELIVERY_POS.x + 1.9, 0, DELIVERY_POS.z);
-      if (this.playerPos.distanceTo(deliveryZone) < 2.1) {
+      const vanBox = getDeliveryVanCollider();
+      const deliveryZone = new THREE.Vector3(DELIVERY_POS.x + 2.4, 0, DELIVERY_POS.z);
+      if (
+        this.playerPos.distanceTo(deliveryZone) < 2.1 ||
+        distanceToAABB(this.playerPos, vanBox) < 1.4
+      ) {
         const needed = this.delivery.quantity - this.delivery.delivered;
         const give = Math.min(needed, this.carriedCount);
         this.delivery.delivered += give;
@@ -969,8 +1259,13 @@ export class GameEngine {
   }
 
   private processNextCheckout(): boolean {
-    const front = this.customers.find((c) => c.state === 'queued');
+    const queuedList = this.customers
+      .filter((c) => c.state === 'queued')
+      .sort((a, b) => a.queuedAt - b.queuedAt);
+    const front = queuedList[0];
     if (!front) return false;
+    const frontSpot = new THREE.Vector3(CHECKOUT_QUEUE_START.x, 0, CHECKOUT_QUEUE_START.z - 0.8);
+    if (front.rig.group.position.distanceTo(frontSpot) > 1.5) return false;
 
     const unitPrice = getProductSalePrice(front.wantProduct, this.save, this.feverActive, front.isVip);
     const total = unitPrice * Math.max(1, front.gotQty);
@@ -1015,15 +1310,23 @@ export class GameEngine {
   private updateWorkers(dt: number): void {
     const storeData = this.save.stores[this.save.activeStore];
     const spd = 4.4 * getWorkerSpeedMultiplier(this.save) * (this.feverActive ? 1.25 : 1);
+    let cashierIdx = 0;
 
     for (const w of this.workers) {
       w.actionCooldown = Math.max(0, w.actionCooldown - dt);
       const pos = w.rig.group.position;
 
       if (w.role === 'cashier') {
-        const spot = new THREE.Vector3(CHECKOUT_POS.x, 0, CHECKOUT_POS.z - 1.55);
-        this.moveToward(w.rig, spot, spd, dt);
-        if (pos.distanceTo(spot) < 0.7 && w.actionCooldown <= 0) {
+        const offsetX = cashierIdx === 0 ? -0.55 : 0.55;
+        cashierIdx += 1;
+        const spot = new THREE.Vector3(CHECKOUT_POS.x + offsetX, 0, CHECKOUT_POS.z - 1.35);
+        const movedSpeed = this.moveToward(w, spot, spd, dt);
+        if (movedSpeed < 0.2) {
+          w.facing += normalizeAngleDiff(0, w.facing) * (1 - Math.exp(-10 * dt));
+          w.rig.group.rotation.y = w.facing;
+        }
+        this.animateCharacter(w.rig, movedSpeed, w.carriedCount > 0, dt);
+        if (pos.distanceTo(spot) < 0.8 && w.actionCooldown <= 0) {
           if (this.processNextCheckout()) {
             w.actionCooldown = 0.85 / getWorkerSpeedMultiplier(this.save);
           }
@@ -1032,9 +1335,13 @@ export class GameEngine {
       }
 
       if (w.role === 'manager' && this.customers.some((c) => c.state === 'queued')) {
-        const spot = new THREE.Vector3(CHECKOUT_POS.x + 0.8, 0, CHECKOUT_POS.z - 1.55);
-        const moved = this.moveToward(w.rig, spot, spd * 1.15, dt);
-        this.animateCharacter(w.rig, moved, w.carriedCount > 0, dt);
+        const spot = new THREE.Vector3(CHECKOUT_POS.x + 0.9, 0, CHECKOUT_POS.z - 1.35);
+        const movedSpeed = this.moveToward(w, spot, spd * 1.15, dt);
+        if (movedSpeed < 0.2) {
+          w.facing += normalizeAngleDiff(0, w.facing) * (1 - Math.exp(-10 * dt));
+          w.rig.group.rotation.y = w.facing;
+        }
+        this.animateCharacter(w.rig, movedSpeed, w.carriedCount > 0, dt);
         if (pos.distanceTo(spot) < 1.1 && w.actionCooldown <= 0) {
           if (this.processNextCheckout()) {
             w.actionCooldown = 0.7;
@@ -1057,14 +1364,19 @@ export class GameEngine {
           }
         }
         if (!chosen) {
-          this.animateCharacter(w.rig, false, false, dt);
+          this.animateCharacter(w.rig, 0, false, dt);
           continue;
         }
         const layout = STATION_LAYOUTS.find((l) => l.productId === chosen)!;
-        const target = new THREE.Vector3(layout.producerPos.x, 0, layout.producerPos.z + 1.45);
-        const moved = this.moveToward(w.rig, target, spd, dt);
-        this.animateCharacter(w.rig, moved, false, dt);
-        if (pos.distanceTo(target) < 1.2 && w.actionCooldown <= 0 && storeData.producerCounts[chosen] > 0) {
+        const target = new THREE.Vector3(layout.producerPos.x, 0, layout.producerPos.z + 1.65);
+        const movedSpeed = this.moveToward(w, target, spd, dt);
+        this.animateCharacter(w.rig, movedSpeed, false, dt);
+        const producerBox = getProducerCollider(chosen, layout.producerPos);
+        if (
+          (pos.distanceTo(target) < 1.2 || distanceToAABB(pos, producerBox) < 1.25) &&
+          w.actionCooldown <= 0 &&
+          storeData.producerCounts[chosen] > 0
+        ) {
           const take = Math.min(w.role === 'manager' ? 4 : 3, storeData.producerCounts[chosen]);
           storeData.producerCounts[chosen] -= take;
           w.carriedProduct = chosen;
@@ -1075,41 +1387,146 @@ export class GameEngine {
           w.actionCooldown = 0.35;
         }
       } else if (w.carriedProduct) {
-        const layout = STATION_LAYOUTS.find((l) => l.productId === w.carriedProduct)!;
-        const moved = this.moveToward(w.rig, layout.shelfPos, spd, dt);
-        this.animateCharacter(w.rig, moved, true, dt);
-        if (pos.distanceTo(layout.shelfPos) < 1.35 && w.actionCooldown <= 0) {
-          const cap = PRODUCTS[w.carriedProduct].shelfCapacity;
-          const room = Math.max(0, cap - storeData.shelfCounts[w.carriedProduct]);
+        const pid = w.carriedProduct;
+        const layout = STATION_LAYOUTS.find((l) => l.productId === pid)!;
+        const shelfFront = new THREE.Vector3(layout.shelfPos.x, 0, layout.shelfPos.z + 1.25);
+        const movedSpeed = this.moveToward(w, shelfFront, spd, dt);
+        this.animateCharacter(w.rig, movedSpeed, true, dt);
+        const shelfBox = getShelfCollider(pid, layout.shelfPos);
+        if (distanceToAABB(pos, shelfBox) < 1.15 && w.actionCooldown <= 0) {
+          const cap = PRODUCTS[pid].shelfCapacity;
+          const room = Math.max(0, cap - storeData.shelfCounts[pid]);
           const put = Math.min(room, w.carriedCount);
           if (put > 0) {
-            storeData.shelfCounts[w.carriedProduct] += put;
+            storeData.shelfCounts[pid] += put;
             w.carriedCount -= put;
-            this.syncSingleStationItems(w.carriedProduct);
+            this.syncSingleStationItems(pid);
           } else {
-            w.carriedCount = 0;
+            // Shelf is full — return items to producer if room, else wait cleanly
+            const producerRoom = Math.max(0, 6 - storeData.producerCounts[pid]);
+            if (producerRoom > 0) {
+              const ret = Math.min(producerRoom, w.carriedCount);
+              storeData.producerCounts[pid] += ret;
+              w.carriedCount -= ret;
+              this.syncSingleStationItems(pid);
+            }
           }
           if (w.carriedCount === 0) {
             w.carriedProduct = null;
           }
           this.rebuildCarriedStack(w.rig, w.carriedProduct, w.carriedCount);
-          w.actionCooldown = 0.25;
+          w.actionCooldown = 0.35;
         }
       }
     }
+
+    // Soft character separation among player, workers, and customers
+    this.resolveDynamicSeparations();
   }
 
-  private moveToward(rig: CharacterRig, target: THREE.Vector3, speed: number, dt: number): boolean {
-    const pos = rig.group.position;
+  private resolveDynamicSeparations(): void {
+    const dyn: { pos: Vec2; weight: number }[] = [
+      { pos: this.playerPos, weight: 0.25 },
+      ...this.workers.map((w) => ({ pos: w.rig.group.position, weight: 0.5 })),
+      ...this.customers.map((c) => ({ pos: c.rig.group.position, weight: 0.5 })),
+    ];
+    for (let i = 0; i < dyn.length; i++) {
+      for (let j = i + 1; j < dyn.length; j++) {
+        const a = dyn[i];
+        const b = dyn[j];
+        const sumW = a.weight + b.weight;
+        const wa = sumW > 0 ? a.weight / sumW : 0.5;
+        resolveCharacterSeparation(a.pos, b.pos, 0.78, wa);
+      }
+    }
+    // Re-clamp against static colliders after separation
+    resolveWorldCollisions(
+      this.playerPos,
+      PLAYER_RADIUS,
+      this.colliders.aabbs,
+      this.colliders.circles,
+      WORLD_BOUNDS,
+      1
+    );
+    this.playerRig.group.position.copy(this.playerPos);
+    for (const w of this.workers) {
+      resolveWorldCollisions(
+        w.rig.group.position,
+        NPC_RADIUS,
+        this.colliders.aabbs,
+        this.colliders.circles,
+        WORLD_BOUNDS,
+        1
+      );
+    }
+    for (const c of this.customers) {
+      resolveWorldCollisions(
+        c.rig.group.position,
+        NPC_RADIUS,
+        this.colliders.aabbs,
+        this.colliders.circles,
+        WORLD_BOUNDS,
+        1
+      );
+    }
+  }
+
+  private moveToward(
+    entity: { rig: CharacterRig; facing: number },
+    target: THREE.Vector3,
+    speed: number,
+    dt: number
+  ): number {
+    const pos = entity.rig.group.position;
     const dx = target.x - pos.x;
     const dz = target.z - pos.z;
     const dist = Math.hypot(dx, dz);
-    if (dist < 0.16) return false;
+    if (dist < 0.2) return 0;
+
+    const dirX = dx / dist;
+    const dirZ = dz / dist;
     const step = Math.min(dist, speed * dt);
-    pos.x += (dx / dist) * step;
-    pos.z += (dz / dist) * step;
-    rig.group.rotation.y = Math.atan2(dx, dz);
-    return true;
+    const prevX = pos.x;
+    const prevZ = pos.z;
+
+    pos.x += dirX * step;
+    pos.z += dirZ * step;
+    const hit = resolveWorldCollisions(
+      pos,
+      NPC_RADIUS,
+      this.colliders.aabbs,
+      this.colliders.circles,
+      WORLD_BOUNDS
+    );
+
+    let movedX = pos.x - prevX;
+    let movedZ = pos.z - prevZ;
+    let actualSpeed = Math.hypot(movedX, movedZ) / Math.max(dt, 1e-4);
+
+    // Tangent steering around stalls when blocked directly
+    if (hit && actualSpeed < speed * 0.35) {
+      const tanX = -dirZ;
+      const tanZ = dirX;
+      const tryA: Vec2 = { x: prevX + tanX * step, z: prevZ + tanZ * step };
+      resolveWorldCollisions(tryA, NPC_RADIUS, this.colliders.aabbs, this.colliders.circles, WORLD_BOUNDS);
+      const tryB: Vec2 = { x: prevX - tanX * step, z: prevZ - tanZ * step };
+      resolveWorldCollisions(tryB, NPC_RADIUS, this.colliders.aabbs, this.colliders.circles, WORLD_BOUNDS);
+      const dA = Math.hypot(target.x - tryA.x, target.z - tryA.z);
+      const dB = Math.hypot(target.x - tryB.x, target.z - tryB.z);
+      const pick = dA <= dB ? tryA : tryB;
+      pos.x = pick.x;
+      pos.z = pick.z;
+      movedX = pos.x - prevX;
+      movedZ = pos.z - prevZ;
+      actualSpeed = Math.hypot(movedX, movedZ) / Math.max(dt, 1e-4);
+    }
+
+    if (actualSpeed > 0.2) {
+      const targetAngle = Math.atan2(movedX, movedZ);
+      entity.facing += normalizeAngleDiff(targetAngle, entity.facing) * (1 - Math.exp(-12 * dt));
+      entity.rig.group.rotation.y = entity.facing;
+    }
+    return actualSpeed;
   }
 
   private spawnCustomer(forceVip: boolean): void {
@@ -1146,9 +1563,11 @@ export class GameEngine {
       wantQty,
       gotQty: 0,
       browseTimer: 0,
+      queuedAt: 0,
       targetPos: layout.shelfPos
         .clone()
-        .add(new THREE.Vector3(Math.sin(spreadAngle) * 1.45, 0, 1.25 + Math.abs(Math.cos(spreadAngle)) * 0.35)),
+        .add(new THREE.Vector3(Math.sin(spreadAngle) * 1.15, 0, 1.3 + Math.abs(Math.cos(spreadAngle)) * 0.3)),
+      facing: Math.PI,
       carriedMeshes: [],
     });
   }
@@ -1166,14 +1585,21 @@ export class GameEngine {
       const spd = c.isVip ? 4.1 : 3.3;
 
       if (c.state === 'to_shelf') {
-        const moved = this.moveToward(c.rig, c.targetPos, spd, dt);
-        this.animateCharacter(c.rig, moved, false, dt);
-        if (!moved) {
+        const movedSpeed = this.moveToward(c, c.targetPos, spd, dt);
+        this.animateCharacter(c.rig, movedSpeed, false, dt);
+        if (c.rig.group.position.distanceTo(c.targetPos) < 0.35) {
           c.state = 'browsing';
           c.browseTimer = 0.55;
         }
       } else if (c.state === 'browsing') {
-        this.animateCharacter(c.rig, false, false, dt);
+        const layout = STATION_LAYOUTS.find((l) => l.productId === c.wantProduct)!;
+        const toShelfAngle = Math.atan2(
+          layout.shelfPos.x - c.rig.group.position.x,
+          layout.shelfPos.z - c.rig.group.position.z
+        );
+        c.facing += normalizeAngleDiff(toShelfAngle, c.facing) * (1 - Math.exp(-10 * dt));
+        c.rig.group.rotation.y = c.facing;
+        this.animateCharacter(c.rig, 0, false, dt);
         if (storeData.shelfCounts[c.wantProduct] > 0) {
           c.browseTimer -= dt;
           if (c.browseTimer <= 0) {
@@ -1184,23 +1610,28 @@ export class GameEngine {
             this.rebuildCarriedStack(c.rig, c.wantProduct, c.gotQty);
             if (c.gotQty >= 1) {
               c.state = 'to_queue';
+              c.queuedAt = this.animTime;
               this.reassignQueuePositions();
             }
           }
         }
       } else if (c.state === 'to_queue') {
-        const moved = this.moveToward(c.rig, c.targetPos, spd, dt);
-        this.animateCharacter(c.rig, moved, true, dt);
-        if (!moved) {
+        const movedSpeed = this.moveToward(c, c.targetPos, spd, dt);
+        this.animateCharacter(c.rig, movedSpeed, true, dt);
+        if (c.rig.group.position.distanceTo(c.targetPos) < 0.35) {
           c.state = 'queued';
         }
       } else if (c.state === 'queued') {
-        this.animateCharacter(c.rig, false, true, dt);
-        this.moveToward(c.rig, c.targetPos, spd, dt);
+        const movedSpeed = this.moveToward(c, c.targetPos, spd, dt);
+        if (movedSpeed < 0.2) {
+          c.facing += normalizeAngleDiff(Math.PI, c.facing) * (1 - Math.exp(-10 * dt));
+          c.rig.group.rotation.y = c.facing;
+        }
+        this.animateCharacter(c.rig, movedSpeed, true, dt);
       } else if (c.state === 'leaving') {
-        const moved = this.moveToward(c.rig, c.targetPos, spd * 1.15, dt);
-        this.animateCharacter(c.rig, moved, true, dt);
-        if (!moved) {
+        const movedSpeed = this.moveToward(c, c.targetPos, spd * 1.15, dt);
+        this.animateCharacter(c.rig, movedSpeed, true, dt);
+        if (c.rig.group.position.distanceTo(c.targetPos) < 0.45) {
           this.scene.remove(c.rig.group);
           this.customers.splice(i, 1);
         }
@@ -1209,9 +1640,11 @@ export class GameEngine {
   }
 
   private reassignQueuePositions(): void {
-    const queued = this.customers.filter((c) => c.state === 'to_queue' || c.state === 'queued');
+    const queued = this.customers
+      .filter((c) => c.state === 'to_queue' || c.state === 'queued')
+      .sort((a, b) => a.queuedAt - b.queuedAt);
     queued.forEach((c, idx) => {
-      c.targetPos.set(CHECKOUT_QUEUE_START.x, 0, CHECKOUT_QUEUE_START.z + idx * 1.05 - 0.8);
+      c.targetPos.set(CHECKOUT_QUEUE_START.x, 0, Math.min(WORLD_BOUNDS.maxZ - 0.5, CHECKOUT_QUEUE_START.z + idx * 1.05 - 0.8));
     });
   }
 
@@ -1314,21 +1747,14 @@ export class GameEngine {
     const amount = this.save.stores[this.save.activeStore].cashPile;
     if (amount <= 0) return;
     const stacks = Math.min(18, Math.max(1, Math.ceil(amount / 18)));
-    const billMat = new THREE.MeshStandardMaterial({
-      color: '#22c55e',
-      roughness: 0.35,
-      emissive: '#15803d',
-      emissiveIntensity: 0.22,
-    });
-    const bandMat = new THREE.MeshStandardMaterial({ color: '#fef08a', roughness: 0.4 });
     for (let i = 0; i < stacks; i++) {
-      const bill = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.14, 0.3), billMat);
+      const bill = new THREE.Mesh(sharedBillGeo, sharedBillMat);
       const col = i % 3;
       const row = Math.floor(i / 3) % 2;
       const layer = Math.floor(i / 6);
       bill.position.set((col - 1) * 0.62, 0.14 + layer * 0.16, (row - 0.5) * 0.42);
       bill.castShadow = true;
-      const band = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.15, 0.32), bandMat);
+      const band = new THREE.Mesh(sharedBandGeo, sharedBandMat);
       bill.add(band);
       group.add(bill);
     }
@@ -1345,14 +1771,22 @@ export class GameEngine {
     }
   }
 
-  private updateCamera(dt: number): void {
-    const desired = new THREE.Vector3(
-      this.playerPos.x * 0.36 + 0.5,
-      19.8,
-      this.playerPos.z * 0.34 + 19.2
+  private updateCamera(dt: number, snap = false): void {
+    const layout = this.computeCameraLayout();
+    const goalLook = new THREE.Vector3(
+      THREE.MathUtils.clamp(this.playerPos.x, -8.5, 8.5),
+      0.7,
+      THREE.MathUtils.clamp(this.playerPos.z + layout.lookZBias, -7.2, 9.2)
     );
-    this.camera.position.lerp(desired, Math.min(1, dt * 4.5));
-    this.camera.lookAt(this.playerPos.x * 0.32 + 0.3, 0.2, this.playerPos.z * 0.32 + 1.5);
+    const goalCam = new THREE.Vector3(
+      goalLook.x,
+      layout.height,
+      goalLook.z + layout.back
+    );
+    const alpha = snap ? 1 : 1 - Math.exp(-7.5 * dt);
+    this.camera.position.lerp(goalCam, alpha);
+    this.camLookTarget.lerp(goalLook, alpha);
+    this.camera.lookAt(this.camLookTarget);
   }
 
   private projectToScreen(pos: THREE.Vector3): { x: number; y: number; visible: boolean } {
@@ -1362,7 +1796,7 @@ export class GameEngine {
     return {
       x: (v.x * 0.5 + 0.5) * w,
       y: (-v.y * 0.5 + 0.5) * h,
-      visible: v.z < 1 && v.x >= -1.15 && v.x <= 1.15 && v.y >= -1.15 && v.y <= 1.15,
+      visible: v.z >= -1 && v.z <= 1 && Math.abs(v.x) <= 0.94 && Math.abs(v.y) <= 0.90,
     };
   }
 
@@ -1372,6 +1806,7 @@ export class GameEngine {
         const s = this.projectToScreen(l.worldPos);
         const t = 1 - l.life / l.maxLife;
         return {
+          id: l.id,
           x: s.x,
           y: s.y,
           text: l.text,
@@ -1490,7 +1925,6 @@ export class GameEngine {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
-    this.renderer.domElement.removeEventListener('pointerdown', this.handleCanvasTap);
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

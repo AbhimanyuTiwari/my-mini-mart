@@ -10,6 +10,7 @@ import {
   InterstitialPlacement,
   RewardedPlacement,
 } from '../config/types';
+import { audio } from './audio';
 import { canShowInterstitial, recordInterstitialShown } from './economy';
 
 export interface SimulatedAdRequest {
@@ -86,28 +87,37 @@ class AdsService {
     if (this.isNative) {
       return new Promise<boolean>((resolve) => {
         let earned = false;
+        let settled = false;
         const rewardSub = AdMob.addListener(RewardAdPluginEvents.Rewarded, () => {
           earned = true;
         });
-        const dismissSub = AdMob.addListener(RewardAdPluginEvents.Dismissed, async () => {
+        const cleanup = async () => {
           (await rewardSub).remove();
           (await dismissSub).remove();
           (await failSub).remove();
+          audio.resume();
+        };
+        const dismissSub = AdMob.addListener(RewardAdPluginEvents.Dismissed, async () => {
+          if (settled) return;
+          settled = true;
+          await cleanup();
           if (earned) save.stats.totalAdsWatched += 1;
           this.preloadRewarded();
           resolve(earned);
         });
         const failSub = AdMob.addListener(RewardAdPluginEvents.FailedToShow, async () => {
-          (await rewardSub).remove();
-          (await dismissSub).remove();
-          (await failSub).remove();
+          if (settled) return;
+          settled = true;
+          await cleanup();
           this.preloadRewarded();
           resolve(false);
         });
+        audio.pause();
         AdMob.showRewardVideoAd().catch(async () => {
-          (await rewardSub).remove();
-          (await dismissSub).remove();
-          (await failSub).remove();
+          if (settled) return;
+          settled = true;
+          await cleanup();
+          this.preloadRewarded();
           resolve(false);
         });
       });
@@ -145,22 +155,33 @@ class AdsService {
 
     if (this.isNative) {
       return new Promise<boolean>((resolve) => {
-        const dismissSub = AdMob.addListener(InterstitialAdPluginEvents.Dismissed, async () => {
+        let settled = false;
+        const cleanup = async () => {
           (await dismissSub).remove();
           (await failSub).remove();
+          audio.resume();
+        };
+        const dismissSub = AdMob.addListener(InterstitialAdPluginEvents.Dismissed, async () => {
+          if (settled) return;
+          settled = true;
+          await cleanup();
           recordInterstitialShown(save);
           this.preloadInterstitial();
           resolve(true);
         });
         const failSub = AdMob.addListener(InterstitialAdPluginEvents.FailedToShow, async () => {
-          (await dismissSub).remove();
-          (await failSub).remove();
+          if (settled) return;
+          settled = true;
+          await cleanup();
           this.preloadInterstitial();
           resolve(false);
         });
+        audio.pause();
         AdMob.showInterstitial().catch(async () => {
-          (await dismissSub).remove();
-          (await failSub).remove();
+          if (settled) return;
+          settled = true;
+          await cleanup();
+          this.preloadInterstitial();
           resolve(false);
         });
       });
